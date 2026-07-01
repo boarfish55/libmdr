@@ -37,6 +37,8 @@ Multi-Arch: same
 Depends:
  libmdr0 (= ${binary:Version}),
  ${misc:Depends},
+Breaks: libmdr0 (<< 0.9.2~)
+Replaces: libmdr0 (<< 0.9.2~)
 Description: Minimal Data Representation, a data serialization library
  Minimal Data Representation (libmdr) ia a minimalistic serialization library
  (plus a few extra tools, see below). It's C-friendly, has no definition
