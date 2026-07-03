@@ -1,3 +1,39 @@
+libmdr (0.9.3-1) unstable; urgency=medium
+
+  * Debian fix
+  * Fix idle sessions reaper; heap was inverted
+  * Fix: mdr_fill() could fail to return EAGAIN on partial reads
+  * Reject non-NUL strings in umdr_vec_asm
+  * unpack_array had an incorrect length check for MDR_AM
+  * mdr_pack_array and mdr_pack_rseq could write to invalid memory for
+    dynamically-allocated MDRs after they grew
+  * Added missing size checks for numeric types in mdr_pack_rseq
+  * Fix label buffer size in mdr_register_spec
+  * Fixed bad array index in pmdr_pack() for MDR_RSVB
+  * umdr_init will now reject messages that tell their size is smaller
+    than the bytes necessary for their header
+  * mdrd_beout wasn't using writeall (possible short writes)
+  * mdrd_recv failed to loop when umdr_init failed
+  * MDR_DCV_MDRD_BECLOSE/MDR_DCV_MDRD_BESESSERR were passed a bogus id
+  * Fixed triggers for reload_crls, made reload_cert less spammy on stat()
+  * client_msg_in_cb will now loop after a complete message to make sure
+    we don't have other full messages in our buffer, thus prevent a possible
+    deadlock with a client waiting for a reply
+  * Fixed possible drift in the count of active clients on BSD
+  * drop_privileges now calls setgroups
+  * Fixed various minor flatconf parsing issues
+  * Fixed a few leaks in flatconf
+  * Fixed flatconf crashes on empty list values and on re-read after
+    flatconf_free
+  * Fixed spawnproc dying permanently on transient spawn failure, and
+    spawn errors being reported as success to the caller
+  * Fixed descriptor leaks in xlog
+  * Fixed xlog crash when printing an xerr that carries no error
+  * Many tests added
+  * un-break mdrc format string mixing integer fields with later values
+
+ -- Pascal Lalonde <plalonde@overnet.ca>  Thu, 02 Jul 2026 23:23:42 -0400
+
 libmdr (0.9.2-1) unstable; urgency=medium
 
   * More debian fixes
