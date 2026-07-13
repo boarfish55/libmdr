@@ -1,10 +1,10 @@
 uid = plalonde
 gid = plalonde
 enable_coredumps = true
-ca_file = "/home/plalonde/prog/mdr/ca/root.pem"
-cert_file = "/home/plalonde/prog/mdr/ca/root.pem"
-crl_file = "/home/plalonde/prog/mdr/ca/root.crl"
-key_file = "/home/plalonde/prog/mdr/ca/key.pem"
+ca_file = "/srv/prog/mdr/ca/root.pem"
+cert_file = "/srv/prog/mdr/ca/root.pem"
+crl_file = "/srv/prog/mdr/ca/root.crl"
+key_file = "/srv/prog/mdr/ca/key.pem"
 monitor_ssl_files = true
 crl_scan_interval_sec = 10
 port = 9790
@@ -56,6 +56,12 @@ max_clients = 10000
 # all connection slots from max_clients.
 max_conn_per_ip = 25
 
+# How many bytes can we queue for a single client before we start
+# sending backoff messages. For synchronous clients that expect one
+# reply per requests this probably doesn't need to be much above the maximum
+# message size, but it should be at least that much.
+max_queued_bytes = 131072
+
 # When receiving an incomplete TLS record, the SO_RCVLOWAT socket option
 # will be used on the socket to ensure all remaining bytes are buffered
 # before waking on read on that socket.
@@ -100,9 +106,9 @@ max_cert_size = 4096
 allowed_mdr_domains = [ 0x00000000 ]
 
 backend_argv = [
-	"/home/plalonde/prog/mdr/mdrd_backend_echo"
-	"/home/plalonde/prog/mdr/ca/root.pem"
-	"/home/plalonde/prog/mdr/ca/root.crl"
+	"/srv/prog/mdr/mdrd_backend_echo"
+	"/srv/prog/mdr/ca/root.pem"
+	"/srv/prog/mdr/ca/root.crl"
 ]
 backend_uid = plalonde
 backend_gid = plalonde
@@ -110,7 +116,7 @@ backend_gid = plalonde
 # The following only affect OpenBSD's pledge() and unveil() calls
 backend_promises = "stdio rpath"
 backend_unveils = [
-	"x=/home/plalonde/prog/mdr/mdrd_backend_echo"
-	"r=/home/plalonde/prog/mdr/ca/root.pem"
-	"r=/home/plalonde/prog/mdr/ca/root.crl"
+	"x=/srv/prog/mdr/mdrd_backend_echo"
+	"r=/srv/prog/mdr/ca/root.pem"
+	"r=/srv/prog/mdr/ca/root.crl"
 ]

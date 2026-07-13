@@ -418,6 +418,7 @@ enum mdr_err_code {
 	MDR_ERR_NOTSUPP,    /* Message not supported */
 	MDR_ERR_CERTFAIL,   /* Cerfificate validation failure */
 	MDR_ERR_DENIED,     /* Client is not authorized for this operation */
+	MDR_ERR_BACKOFF,    /* Too much data queued, slow down */
 
 	MDR_ERR_LAST,
 

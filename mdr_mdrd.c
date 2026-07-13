@@ -57,8 +57,8 @@ mdrd_purge_sessions_cb(struct mdrd_recvhdl *mrh, time_t age_seconds,
 	struct mdrd_besession *s, *next;
 	int                    purged = 0;
 
-	// TODO: we should have a heap sorted by last_seen for a more
-	// efficient purge.
+	// TODO: we should have a heap (or list?) sorted by last_seen for a
+	// more efficient purge.
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	for (s = SPLAY_MIN(session_tree, &sessions); s != NULL; s = next) {
 		next = SPLAY_NEXT(session_tree, &sessions, s);

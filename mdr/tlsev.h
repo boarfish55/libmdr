@@ -12,6 +12,7 @@
 #include <openssl/bio.h>
 #include <openssl/x509.h>
 #include <netdb.h>
+#include <signal.h>
 #include <mdr/idxheap.h>
 #include <mdr/xlog.h>
 

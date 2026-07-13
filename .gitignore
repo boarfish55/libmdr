@@ -2,6 +2,7 @@
 *.o
 *.a
 *.so
+*.so.*
 .build/
 mdr_tests
 mdrc
@@ -13,6 +14,8 @@ ca/
 client1/
 client2/
 mdrd_backend_echo
+flatconf_tests
+xlog_tests
 flatconf.c
 cov-int/
 debian/*.ex

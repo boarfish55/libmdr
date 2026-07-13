@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <stdint.h>
 #include <mdr/mdr.h>
+#include <mdr/tlsev.h>
 
 /* Backend response flags */
 #define MDRD_BEOUT_FNONE  0x00000000
@@ -56,6 +57,58 @@ struct mdrd_besession
 	struct timespec              last_seen;
 	int                          must_free;
 	SPLAY_ENTRY(mdrd_besession)  entries;
+};
+
+struct listener_counters {
+	/*
+	 * The remaining counters are aggregated as we get updates from
+	 * the pipes (see counter_pipes below).
+	 */
+	uint64_t              messages_in;
+	uint64_t              messages_in_rejected;
+	uint64_t              messages_out;
+	struct tlsev_counters tlsev;
+};
+
+struct mdrd_conf {
+	char *uid;
+	char *gid;
+	int   enable_coredumps;
+
+	char  counters_sock[PATH_MAX];
+	char  pid_file[PATH_MAX];
+	char  ca_file[PATH_MAX];
+	char  cert_file[PATH_MAX];
+	char  crl_file[PATH_MAX];
+	char  crl_path[PATH_MAX];
+	char  key_file[PATH_MAX];
+	int   require_client_cert;
+	int   monitor_ssl_files;
+
+	uint64_t crl_scan_interval_sec;
+	uint64_t port;
+	uint64_t listen_backlog;
+	uint64_t prefork;
+	uint64_t max_clients;
+	uint64_t max_conn_per_ip;
+	uint64_t max_queued_bytes;
+	uint64_t socket_timeout_min;
+	uint64_t socket_timeout_max;
+	uint64_t max_payload_size;
+	uint64_t max_cert_size;
+	int      use_rcv_lowat;
+	int      so_debug;
+	uint64_t rcvbuf;
+	uint64_t sndbuf;
+
+	uint64_t **allowed_mdr_domains;
+	uint64_t   dbg_delay_to_backend_seconds;
+
+	char **backend_argv;
+	char  *backend_uid;
+	char  *backend_gid;
+	char   backend_promises[LINE_MAX];
+	char **backend_unveils;
 };
 
 ptrdiff_t mdrd_recv(struct mdrd_recvhdl *, int);
