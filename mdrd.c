@@ -240,6 +240,12 @@ struct flatconf flatconf_vars[] = {
 		sizeof(mdrd_conf.max_conn_per_ip)
 	},
 	{
+		"max_queued_bytes",
+		FLATCONF_ULONG,
+		&mdrd_conf.max_queued_bytes,
+		sizeof(mdrd_conf.max_queued_bytes)
+	},
+	{
 		"socket_timeout_min",
 		FLATCONF_ULONG,
 		&mdrd_conf.socket_timeout_min,
@@ -1175,6 +1181,10 @@ spawn_backend(int idx)
 	    mdrd_conf.backend_uid, mdrd_conf.backend_gid,
 	    xerrz(&e)) == -1) {
 		xlog(LOG_ERR, &e, __func__);
+		return -1;
+	}
+	if (fcntl(backend_wfd, F_SETFL, O_NONBLOCK) == -1) {
+		xlog_strerror(LOG_ERR, errno, "pipe");
 		return -1;
 	}
 	xlog(LOG_NOTICE, NULL, "spawned backend with pid %d",

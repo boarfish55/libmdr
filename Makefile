@@ -9,13 +9,13 @@ YACC=yacc
 PREFIX ?= /usr/local
 INSTALL_OWNER ?= root
 
-SRCS = mdr.c mdrc.c mdr_mdrd.c mdr_tests.c flatconf.c idxheap.c tlsev.c \
-	util.c xlog.c
+SRCS = mdr.c mdrc.c mdr_mdrd.c mdr_tests.c flatconf.c idxheap.c idxdllist.c \
+       tlsev.c util.c xlog.c
 
-MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o util.pic.o \
-	      xlog.pic.o
+MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o \
+	      idxdllist.pic.o util.pic.o xlog.pic.o
 MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o util.o xlog.o
-MDRD_OBJS = mdrd.o idxheap.o flatconf.o mdr.o mdr_mdrd.o mdrd_client.o \
+MDRD_OBJS = mdrd.o idxheap.o idxdllist.o flatconf.o mdr.o mdr_mdrd.o mdrd_client.o \
 	    tlsev.o util.o xlog.o
 MDRC_OBJS = mdrc.o mdr.o
 BE_ECHO_OBJS = mdrd_backend_echo.o mdr.o mdr_mdrd.o xlog.o util.o

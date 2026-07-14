@@ -56,7 +56,6 @@ struct mdrd_besession
 	void                         (*free_data)(void *);
 	struct timespec              last_seen;
 	int                          must_free;
-	SPLAY_ENTRY(mdrd_besession)  entries;
 };
 
 struct listener_counters {
