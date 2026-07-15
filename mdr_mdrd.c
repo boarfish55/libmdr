@@ -18,6 +18,10 @@
 static int              sessions_initialized = 0;
 static struct idxdllist sessions;
 
+static int   session_max_age_secs = 0;
+static void *session_purge_cbargs = NULL;
+static void(*session_purge_cb)(struct mdrd_besession *, void *);
+
 static int
 session_cmp(const void *a1, const void *a2)
 {
@@ -40,6 +44,21 @@ session_free(void *data)
 	if (s->data != NULL && s->free_data != NULL)
 		s->free_data(s->data);
 	free(s);
+}
+
+int
+mdrd_set_session_max_age(int seconds,
+    void(*cb)(struct mdrd_besession *, void *), void *cbargs)
+{
+	if (seconds < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	session_max_age_secs = seconds;
+	session_purge_cbargs = cbargs;
+	session_purge_cb = cb;
+	return 0;
 }
 
 int
@@ -331,6 +350,10 @@ again:
 	}
 
 	if (r == 0) {
+		if (session_max_age_secs > 0) {
+			mdrd_purge_sessions_cb(mrh, session_max_age_secs,
+			    session_purge_cb, session_purge_cbargs);
+		}
 		errno = ETIMEDOUT;
 		return MDR_FAIL;
 	}

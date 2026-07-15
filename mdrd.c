@@ -766,8 +766,13 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		 * In case the backend pipe was full, make sure
 		 * to drain pending client messages.
 		 */
-		while (client_dispatch_msg())
-			/* Nothing */;
+		while ((r = client_dispatch_msg())) {
+			if (r == -1) {
+				xlog_strerror(LOG_ERR, errno,
+				    "%s: client_dispatch_msg", __func__);
+				break;
+			}
+		}
 		memcpy(&next_client_msg_dispatch, &now, sizeof(now));
 
 		/*
@@ -1444,6 +1449,13 @@ main(int argc, char **argv)
 
 	if (mdrd_conf.listen_backlog < 1)
 		errx(1, "invalid listen backlog size specified");
+
+	/*
+	 * We use max_clients in a few calculations and size must be at least
+	 * 2 to prevent divide by zero.
+	 */
+	if (mdrd_conf.max_clients < 2)
+		errx(1, "invalid max_clients specified; must be at least 2");
 
 	if (mdrd_conf.socket_timeout_min >= INT_MAX)
 		errx(1, "invalid min socket timeout");

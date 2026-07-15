@@ -20,7 +20,7 @@ extern struct tlsev_listener    listener;
 extern struct listener_counters listener_counters;
 extern volatile sig_atomic_t    shutdown_triggered;
 
-struct idxheap client_priq;
+static struct idxheap client_priq;
 
 TAILQ_HEAD(client_msgq, client_msg);
 
@@ -30,7 +30,6 @@ struct client_msg {
 	ptrdiff_t                len;
 	char                    *buf;
 	size_t                   buf_sz;
-	ptrdiff_t                woffset;
 	TAILQ_ENTRY(client_msg)  entry;
 };
 
@@ -42,7 +41,24 @@ struct client {
 	int                 send_cert;
 };
 
-struct client *mid_msg_client = NULL;
+static struct {
+	int     writer_id; /* id of client who owns the request */
+	int     writer_fd; /* fd of client who owns the request */
+	size_t  offset;
+	size_t  length;
+	char   *buf;
+	size_t  buf_sz;
+} backend_sendbox = { 0, -1, 0, 0, NULL, 0 };
+
+static struct {
+	char   *buf;
+	size_t  buf_sz;
+	char   *start;
+	char   *end;
+} backend_ctrl_fifo = { NULL, 0, NULL, NULL };
+
+static char  *backend_beout_buf = NULL;
+static size_t backend_beout_buf_sz = 0;
 
 /*
  * idxheap is a max-heap. Entries with the smallest message queue
@@ -81,6 +97,40 @@ client_priq_hash(const void *c)
 int
 mdrd_client_init(void)
 {
+	/*
+	 * Leave 128 bytes for the BEIN fields itself which should fit
+	 * in this.
+	 */
+	backend_sendbox.buf_sz = mdrd_conf.max_payload_size +
+	    mdrd_conf.max_cert_size + 128;
+	backend_sendbox.buf = malloc(backend_sendbox.buf_sz);
+	if (backend_sendbox.buf == NULL)
+		return -1;
+
+	/*
+	 * BECLOSE messages are pretty important and normally you can't
+	 * have more than one per active client. So let's size our control
+	 * FIFO to that and make sure we block other message types when
+	 * we get close to being full.
+	 */
+	backend_ctrl_fifo.buf_sz = (2 * mdrd_conf.max_clients + 1) *
+	    mdr_spec_base_sz(mdr_msg_mdrd_beclose, 0);
+	backend_ctrl_fifo.buf = malloc(backend_ctrl_fifo.buf_sz);
+	if (backend_ctrl_fifo.buf == NULL) {
+		free(backend_sendbox.buf);
+		return -1;
+	}
+	backend_ctrl_fifo.start = backend_ctrl_fifo.buf;
+	backend_ctrl_fifo.end = backend_ctrl_fifo.buf;
+
+	backend_beout_buf_sz = mdrd_conf.max_payload_size + 64;
+	backend_beout_buf = malloc(backend_beout_buf_sz);
+	if (backend_beout_buf == NULL) {
+		free(backend_ctrl_fifo.buf);
+		free(backend_sendbox.buf);
+		return -1;
+	}
+
 	return idxheap_init(&client_priq, mdrd_conf.max_clients / 2,
 	    &client_priq_cmp, &client_priq_match, NULL, &client_priq_hash);
 }
@@ -88,7 +138,125 @@ mdrd_client_init(void)
 void
 mdrd_client_shutdown(void)
 {
+	free(backend_beout_buf);
+	free(backend_ctrl_fifo.buf);
+	free(backend_sendbox.buf);
 	idxheap_free(&client_priq);
+}
+
+static ptrdiff_t
+be_ctrl_available()
+{
+	if (backend_ctrl_fifo.end < backend_ctrl_fifo.start)
+		return backend_ctrl_fifo.start - backend_ctrl_fifo.end;
+	else
+		return backend_ctrl_fifo.buf_sz -
+		    (backend_ctrl_fifo.end - backend_ctrl_fifo.start);
+}
+
+static int
+enqueue_be_ctrl_msg(struct pmdr *pm)
+{
+	/*
+	 * We need to keep one spare byte to make sure start/end never
+	 * cross.
+	 */
+	if (pmdr_size(pm) >= be_ctrl_available()) {
+		errno = EAGAIN;
+		return -1;
+	}
+
+	if (pmdr_dcv(pm) != MDR_DCV_MDRD_BECLOSE &&
+	    be_ctrl_available() <= backend_ctrl_fifo.buf_sz / 2) {
+		errno = EAGAIN;
+		return -1;
+	}
+
+	if (backend_ctrl_fifo.end < backend_ctrl_fifo.start) {
+		memcpy(backend_ctrl_fifo.end, pmdr_buf(pm), pmdr_size(pm));
+		backend_ctrl_fifo.end += pmdr_size(pm);
+	} else {
+		ptrdiff_t w = MIN(
+		    (backend_ctrl_fifo.buf + backend_ctrl_fifo.buf_sz)
+		    - backend_ctrl_fifo.end,
+		    pmdr_size(pm));
+		memcpy(backend_ctrl_fifo.end, pmdr_buf(pm), w);
+		backend_ctrl_fifo.end += w;
+		if (pmdr_size(pm) - w > 0) {
+			memcpy(backend_ctrl_fifo.buf, pmdr_buf(pm) + w,
+			    pmdr_size(pm) - w);
+			backend_ctrl_fifo.end = backend_ctrl_fifo.buf +
+			    (pmdr_size(pm) - w);
+		}
+	}
+
+	return 0;
+}
+
+static ptrdiff_t
+dequeue_be_ctrl_msg(char *buf, size_t sz)
+{
+	uint64_t  m_sz_be, m_sz, m_remain;
+	ptrdiff_t w;
+
+	if (backend_ctrl_fifo.start == backend_ctrl_fifo.end)
+		return 0;
+
+	/*
+	 * The control fifo will never contain torn messages,
+	 * so if it's non-zero, it's guaranteed we can read the
+	 * full message.
+	 */
+	if (backend_ctrl_fifo.start < backend_ctrl_fifo.end) {
+		memcpy(&m_sz_be, backend_ctrl_fifo.start, sizeof(m_sz_be));
+		backend_ctrl_fifo.start += sizeof(m_sz_be);
+	} else {
+		w = MIN(
+		    (backend_ctrl_fifo.buf + backend_ctrl_fifo.buf_sz)
+		    - backend_ctrl_fifo.start,
+		    sizeof(m_sz_be));
+		memcpy(&m_sz_be, backend_ctrl_fifo.start, w);
+		backend_ctrl_fifo.start += w;
+		if (sizeof(m_sz_be) - w > 0) {
+			memcpy(((char *)&m_sz_be) + w, backend_ctrl_fifo.buf,
+			    sizeof(m_sz_be) - w);
+			backend_ctrl_fifo.start = backend_ctrl_fifo.buf +
+			    (sizeof(m_sz_be) - w);
+		}
+	}
+	m_sz = be64toh(m_sz_be);
+
+	/* Sanity check; we always size the sendbox larger than a uint64_t. */
+	if (sz < m_sz)
+		abort();
+
+	memcpy(buf, &m_sz_be, sizeof(m_sz_be));
+	buf += sizeof(m_sz_be);
+
+	/* We already advanced by the size header. */
+	m_remain = m_sz - sizeof(m_sz);
+
+	if (backend_ctrl_fifo.start < backend_ctrl_fifo.end) {
+		w = MIN(backend_ctrl_fifo.end - backend_ctrl_fifo.start,
+		    m_remain);
+		memcpy(buf, backend_ctrl_fifo.start, w);
+		backend_ctrl_fifo.start += w;
+	} else {
+		w = MIN(
+		    (backend_ctrl_fifo.buf + backend_ctrl_fifo.buf_sz)
+		    - backend_ctrl_fifo.start, m_remain);
+		memcpy(buf, backend_ctrl_fifo.start, w);
+		backend_ctrl_fifo.start += w;
+		buf += w;
+		m_remain -= w;
+		if (m_remain > 0) {
+			memcpy(buf, backend_ctrl_fifo.buf, m_remain);
+			backend_ctrl_fifo.start = backend_ctrl_fifo.buf +
+			    m_remain;
+		}
+	}
+
+	return m_sz;
 }
 
 void
@@ -107,9 +275,9 @@ client_close_cb(struct tlsev *t, void *data)
 	    PMDRVECLEN(pv)) == MDR_FAIL) {
 		xlog_strerror(LOG_ERR, errno, "%s: pmdr_pack", __func__);
 	} else {
-		if (writeall(backend_wfd, pmdr_buf(&bemsg),
-		    pmdr_size(&bemsg)) == -1)
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
+		if (enqueue_be_ctrl_msg(&bemsg) == -1)
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: enqueue_be_ctrl_msg", __func__);
 	}
 
 	idxheap_removek(&client_priq, c);
@@ -213,83 +381,108 @@ client_add_bytes(struct client *c, const char *buf, size_t n,
 {
 	void              *tmp;
 	struct client_msg *m;
-	uint64_t           mlen, cp;
+	uint64_t           sz_hdr, cp;
 
+	// TODO: add a mechanism to tlsev to make a client backoff
+	// once we reach mdrd_conf.max_queued_bytes.
+
+	/*
+	 * Check to see if we already have a partial message. If so,
+	 * add the remaining bytes it owns.
+	 */
 	m = TAILQ_LAST(&c->msgq, client_msgq);
 	if (m != NULL && !m->complete) {
 		/*
 		 * m->buf_sz is at least mdr_hdr_size(0) at this point (~20
 		 * bytes).
 		 */
-		if (m->len < sizeof(mlen)) {
-			if (m->len + n < sizeof(mlen)) {
+		if (m->len < sizeof(sz_hdr)) {
+			if (m->len + n < sizeof(sz_hdr)) {
+				/*
+				 * We don't have enough bytes to get the
+				 * mdr size header, so just return for now.
+				 */
 				memcpy(m->buf + m->len, buf, n);
 				m->len += n;
 				c->msgq_bytes += n;
 				return 0;
 			}
-			memcpy(m->buf + m->len, buf, sizeof(mlen) - m->len);
-			mlen = be64toh(*(uint64_t *)buf);
-			if (mlen > mdrd_conf.max_payload_size)
-				return XERRF(e, XLOG_APP, XLOG_RANGE,
-				    "mdr size is above our configured "
-				    "maximum size of %" PRIu64 " bytes",
-				    mdrd_conf.max_payload_size);
+			memcpy(m->buf + m->len, buf, sizeof(sz_hdr) - m->len);
 		}
-		if (mlen > m->buf_sz) {
-			tmp = realloc(m->buf, mlen);
+		sz_hdr = be64toh(*(uint64_t *)m->buf);
+		if (sz_hdr < mdr_hdr_size(0))
+			return XERRF(e, XLOG_APP, XLOG_BADMSG,
+			    "mdr declared size (%" PRIu64 ") is less than "
+			    "the minimum header size (%" PRIu64 ")",
+			    sz_hdr, mdr_hdr_size(0));
+		if (sz_hdr > mdrd_conf.max_payload_size)
+			return XERRF(e, XLOG_APP, XLOG_RANGE,
+			    "mdr size is above our configured "
+			    "maximum size of %" PRIu64 " bytes",
+			    mdrd_conf.max_payload_size);
+		if (sz_hdr > m->buf_sz) {
+			tmp = realloc(m->buf, sz_hdr);
 			if (tmp == NULL)
 				return XERRF(e, XLOG_ERRNO, errno, "malloc");
 			m->buf = tmp;
-			m->buf_sz = mlen;
+			m->buf_sz = sz_hdr;
 		}
 	} else {
-		if (c->msgq_bytes > mdrd_conf.max_queued_bytes)
-			return XERRF(e, XLOG_APP, XLOG_LIMITED,
-			    "maximum queued bytes for client %" PRIu64 " exceeds "
-			    "configured maximum size of %" PRIu64 " bytes",
-			    tlsev_id(c->t), mdrd_conf.max_queued_bytes);
-
 		m = malloc(sizeof(struct client_msg));
 		if (m == NULL)
 			return XERRF(e, XLOG_ERRNO, errno, "malloc");
 
 		if (n >= sizeof(uint64_t)) {
-			mlen = be64toh(*(uint64_t *)buf);
-			if (mlen > mdrd_conf.max_payload_size) {
+			sz_hdr = be64toh(*(uint64_t *)buf);
+			if (sz_hdr < mdr_hdr_size(0)) {
+				free(m);
+				return XERRF(e, XLOG_APP, XLOG_BADMSG,
+				    "mdr declared size (%" PRIu64 ") is less "
+				    "than the minimum header size (%"
+				    PRIu64 ")", sz_hdr, mdr_hdr_size(0));
+			}
+			if (sz_hdr > mdrd_conf.max_payload_size) {
 				free(m);
 				return XERRF(e, XLOG_APP, XLOG_RANGE,
 				    "mdr size is above our configured "
 				    "maximum size of %" PRIu64 " bytes",
 				    mdrd_conf.max_payload_size);
 			}
-		} else
-			mlen = MIN(n, mdr_hdr_size(0));
+		} else {
+			/*
+			 * Reserve at least enough space for a MDR header
+			 * if we don't yet have enough bytes to know the
+			 * mdr size.
+			 */
+			sz_hdr = mdr_hdr_size(0);
+		}
 
-		m->buf = malloc(mlen);
+		m->buf = malloc(sz_hdr);
 		if (m->buf == NULL) {
 			free(m);
 			return XERRF(e, XLOG_ERRNO, errno, "malloc");
 		}
-		m->buf_sz = mlen;
+		m->buf_sz = sz_hdr;
 		m->complete = 0;
 		m->len = 0;
-		m->woffset = 0;
 
 		TAILQ_INSERT_TAIL(&c->msgq, m, entry);
 		c->msgq_len++;
 		idxheap_update(&client_priq, c);
 	}
 
-	cp = MIN(mlen - m->len, n);
+	cp = MIN(sz_hdr - m->len, n);
 	memcpy(m->buf + m->len, buf, cp);
 	m->len += cp;
-	if (m->len >= mlen) {
-		/* m->len will normally never exceed mlen, but just in case */
+	if (m->len >= sz_hdr) {
+		/* m->len will normally never exceed sz_hdr, but just in case */
 		m->complete = 1;
 		listener_counters.messages_in++;
-		if (idxheap_insert(&client_priq, c) == -1)
-			return XERRF(e, XLOG_ERRNO, errno, "idxheap_insert");
+		if (idxheap_insert(&client_priq, c) == -1) {
+			if (errno != EEXIST)
+				return XERRF(e, XLOG_ERRNO, errno,
+				    "idxheap_insert");
+		}
 	}
 	c->msgq_bytes += cp;
 
@@ -327,10 +520,7 @@ client_msg_in_cb(struct tlsev *t, const char *buf, size_t n, void **data)
 
 	if (client_add_bytes(c, buf, n, xerrz(&e)) == -1) {
 		xlog(LOG_ERR, &e, __func__);
-		if (xerr_is(&e, XLOG_APP, XLOG_LIMITED)) {
-			error_reply(c->t, MDR_ERR_BACKOFF, "backoff");
-			return 0;
-		} else if (xerr_is(&e, XLOG_APP, XLOG_RANGE)) {
+		if (xerr_is(&e, XLOG_APP, XLOG_RANGE)) {
 			error_reply(c->t, MDR_ERR_SZEX,
 			    "maximum message size exceeded");
 		} else
@@ -338,17 +528,17 @@ client_msg_in_cb(struct tlsev *t, const char *buf, size_t n, void **data)
 		return -1;
 	}
 
-	while ((r = client_dispatch_msg()))
-		/* Nothing */;
-
-	if (r == -1)
-		return -1;
+	while ((r = client_dispatch_msg())) {
+		if (r == -1)
+			return -1;
+	}
 
 	return 0;
 }
 
 /*
- * Returns 0 when no messages are pending or the pipe is full, 1 otherwise.
+ * Returns -1 on error, 0 when no messages are pending or the pipe is
+ * full, 1 otherwise.
  */
 int
 client_dispatch_msg(void)
@@ -359,21 +549,62 @@ client_dispatch_msg(void)
 	ssize_t            r;
 	struct timespec    ts;
 	struct pmdr        bein;
-	char               bein_buf[mdrd_conf.max_payload_size +
-	    mdrd_conf.max_cert_size + 128]; /* 128 bytes for bein itself */
+	struct tlsev      *t;
+	ptrdiff_t          dq_sz;
 
 	/*
-	 * If we hit a short write on the backend pipe, we will resume
-	 * that request, ignoring the client_priq.
+	 * First send anything from the sendbox if there are any bytes.
+	 * Then send control messages first, and finally dispatch a new
+	 * client.
 	 */
-	if (mid_msg_client != NULL) {
-		c = idxheap_lookup(&client_priq, mid_msg_client);
-		if (c == NULL) {
-			mid_msg_client = NULL;
-		} else {
-			msg = TAILQ_FIRST(&c->msgq);
-			goto resume;
+	while (backend_sendbox.offset < backend_sendbox.length) {
+		r = write(backend_wfd,
+		    backend_sendbox.buf + backend_sendbox.offset,
+		    backend_sendbox.length - backend_sendbox.offset);
+		if (r == -1) {
+			if (errno == EINTR)
+				continue;
+			if (errno == EWOULDBLOCK)
+				return 0;
+
+			xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
+			if (backend_sendbox.writer_fd == -1)
+				return -1;
+
+			if ((t = tlsev_get(&listener,
+			    backend_sendbox.writer_fd)) == NULL) {
+				xlog(LOG_ERR, NULL,
+				    "%s: tlsev_get on fd %d not found; cannot "
+				    "send error reply", __func__,
+				    backend_sendbox.writer_fd);
+			} else if (backend_sendbox.writer_id != tlsev_id(t)) {
+				xlog(LOG_ERR, NULL,
+				    "%s: cannot send error reply on fd %d; "
+				    "ID differs", __func__,
+				    backend_sendbox.writer_fd);
+			} else
+				error_reply(t, MDR_ERR_BEFAIL,
+				    "backend failure");
+			return -1;
+
 		}
+		backend_sendbox.offset += r;
+	}
+
+	dq_sz = dequeue_be_ctrl_msg(backend_sendbox.buf,
+	    backend_sendbox.buf_sz);
+	if (dq_sz == -1) {
+		xlog_strerror(LOG_ERR, errno,
+		    "%s: dequeue_be_ctrl_msg", __func__);
+		return -1;
+	}
+
+	if (dq_sz > 0) {
+		backend_sendbox.writer_fd = -1;
+		backend_sendbox.writer_id = 0;
+		backend_sendbox.offset = 0;
+		backend_sendbox.length = dq_sz;
+		return 1;
 	}
 
 	/*
@@ -385,10 +616,18 @@ client_dispatch_msg(void)
 		return 0;
 	msg = TAILQ_FIRST(&c->msgq);
 
+	/*
+	 * At this point we're guaranteed to have a complete message.
+	 * Meaning if we get EAGAIN, it guarantees that we got garbage
+	 * from the client.
+	 */
 	if (umdr_init(&msg->msg, msg->buf, msg->len, MDR_FNONE) == MDR_FAIL) {
 		switch (errno) {
 		case EAGAIN:
+			error_reply(c->t, MDR_ERR_BADMSG, "bad message");
+			client_dequeue_msg(c, msg);
 			idxheap_removek(&client_priq, c);
+			tlsev_drain(c->t);
 			break;
 		case ENOTSUP:
 			xlog_strerror(LOG_ERR, errno,
@@ -424,11 +663,6 @@ client_dispatch_msg(void)
 		return 1;
 	}
 
-	if (umdr_pending(&msg->msg) > 0) {
-		idxheap_removek(&client_priq, c);
-		return 1;
-	}
-
 	for (i = 0; mdrd_conf.allowed_mdr_domains &&
 	    mdrd_conf.allowed_mdr_domains[i] != NULL; i++) {
 		if (umdr_domain(&msg->msg) ==
@@ -455,14 +689,26 @@ client_dispatch_msg(void)
 		return 1;
 	}
 
-resume:
-	pmdr_init(&bein, bein_buf, sizeof(bein_buf), MDR_FNONE);
+	pmdr_init(&bein, backend_sendbox.buf,
+	    backend_sendbox.buf_sz, MDR_FNONE);
 	if (pack_bein(&bein, tlsev_id(c->t), tlsev_fd(c->t), tlsev_peer(c->t),
 	    &msg->msg, (c->send_cert) ? tlsev_peer_cert(c->t) : NULL) == -1) {
 		xlog_strerror(LOG_ERR, errno, "%s: pack_bein", __func__);
 		error_reply(c->t, MDR_ERR_BEFAIL, "backend failure");
 		return -1;
 	}
+
+	backend_sendbox.writer_fd = tlsev_fd(c->t);
+	backend_sendbox.writer_id = tlsev_id(c->t);
+	backend_sendbox.offset = 0;
+	backend_sendbox.length = pmdr_size(&bein);
+	client_dequeue_msg(c, msg);
+
+	/*
+	 * We only sent the cert the first time; backend should
+	 * remember it.
+	 */
+	c->send_cert = 0;
 
 	/*
 	 * Useful for debugging backends, to give time to attach
@@ -477,7 +723,8 @@ resume:
 	}
 
 again:
-	r = write(backend_wfd, pmdr_buf(&bein), pmdr_size(&bein));
+	r = write(backend_wfd, backend_sendbox.buf + backend_sendbox.offset,
+	    backend_sendbox.length - backend_sendbox.offset);
 	if (r == -1) {
 		if (errno == EINTR)
 			goto again;
@@ -486,25 +733,10 @@ again:
 		error_reply(c->t, MDR_ERR_BEFAIL, "backend failure");
 		xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
 		return -1;
-
 	}
+	backend_sendbox.offset += r;
 
-	if (r < pmdr_size(&bein)) {
-		msg->woffset += r;
-		mid_msg_client = c;
-		return 0;
-	}
-
-	client_dequeue_msg(c, msg);
-	mid_msg_client = NULL;
-
-	/*
-	 * We only sent the cert the first time; backend should
-	 * remember it.
-	 */
-	c->send_cert = 0;
-
-	return 1;
+	return (backend_sendbox.length - backend_sendbox.offset > 0) ? 0 : 1;
 }
 
 /*
@@ -515,7 +747,6 @@ backend_msg_in_cb(int fd)
 {
 	struct umdr      beout;
 	struct pmdr      reply;
-	char             beout_buf[mdrd_conf.max_payload_size + 64];
 	char             reply_buf[32];
 	struct tlsev    *t;
 	uint64_t         id;
@@ -524,8 +755,8 @@ backend_msg_in_cb(int fd)
 	struct umdr_vec  uv[4];
 	struct pmdr_vec  pv[1];
 
-	if ((r = mdr_buf_from_fd(fd, beout_buf,
-	    sizeof(beout_buf))) == MDR_FAIL) {
+	if ((r = mdr_buf_from_fd(fd, backend_beout_buf,
+	    backend_beout_buf_sz)) == MDR_FAIL) {
 		xlog_strerror(LOG_ERR, errno,
 		    "%s: mdr_buf_from_fd", __func__);
 		goto fail;
@@ -542,7 +773,7 @@ backend_msg_in_cb(int fd)
 	// is full we could send a backoff message to the backend
 	// for this session ID.
 
-	if (umdr_init(&beout, beout_buf, r, MDR_FNONE) == MDR_FAIL) {
+	if (umdr_init(&beout, backend_beout_buf, r, MDR_FNONE) == MDR_FAIL) {
 		xlog_strerror(LOG_ERR, errno,
 		    "%s: umdr_init/beout", __func__);
 		goto fail;
@@ -601,13 +832,11 @@ backend_msg_in_cb(int fd)
 			    "%s: pmdr_pack/mdr_msg_mdrd_besesserr", __func__);
 			return 1;
 		}
-		// TODO: possible deadlock with full buffer, we should
-		// somehow queue this, same place as when we get stuff
-		// from clients.
-		if (writeall(backend_wfd, pmdr_buf(&reply),
-		    pmdr_size(&reply)) == -1) {
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
-		}
+
+		if (enqueue_be_ctrl_msg(&reply) == -1)
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: enqueue_be_ctrl_msg", __func__);
+
 		return 1;
 	}
 
@@ -623,13 +852,11 @@ backend_msg_in_cb(int fd)
 			    "%s: pmdr_pack/mdr_msg_mdrd_besesserr", __func__);
 			return 1;
 		}
-		// TODO: possible deadlock with full buffer, we should
-		// somehow queue this, same place as when we get stuff
-		// from clients.
-		if (writeall(backend_wfd, pmdr_buf(&reply),
-		    pmdr_size(&reply)) == -1) {
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
-		}
+
+		if (enqueue_be_ctrl_msg(&reply) == -1)
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: enqueue_be_ctrl_msg", __func__);
+
 		return 1;
 	}
 

@@ -158,6 +158,13 @@ idxheap_insert(struct idxheap *ih, void *data)
 	struct idxheap_item **resized;
 	struct idxheap_item  *item;
 
+	for (item = ih->b[bucket]; item != NULL; item = item->next) {
+		if (ih->match(item->data, data)) {
+			errno = EEXIST;
+			return -1;
+		}
+	}
+
 	if (ih->n + 1 > ih->sz) {
 		if ((resized = realloc(ih->h,
 		    sizeof(struct idxheap_item *) * (ih->sz * 2))) == NULL)
