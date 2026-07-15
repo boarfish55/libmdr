@@ -1,0 +1,233 @@
+.\"
+.\" Copyright (C) 2026 Pascal Lalonde <plalonde@overnet.ca>
+.\"
+.\" SPDX-License-Identifier: ISC
+.\"
+.Dd $Mdocdate$
+.Dt IDXDLLIST 3
+.Os
+.Sh NAME
+.Nm idxdllist_init ,
+.Nm idxdllist_insert_head ,
+.Nm idxdllist_insert_tail ,
+.Nm idxdllist_first ,
+.Nm idxdllist_last ,
+.Nm idxdllist_lookup ,
+.Nm idxdllist_removek
+.Nd doubly-linked list with an indexed key lookup
+.Sh SYNOPSIS
+.In mdr/idxdllist.h
+.Ft int
+.Fo idxdllist_init
+.Fa "struct idxdllist *ll"
+.Fa "int (*cmp)(const void *, const void *)"
+.Fc
+.Ft int
+.Fn idxdllist_insert_head "struct idxdllist *ll" "void *data"
+.Ft int
+.Fn idxdllist_insert_tail "struct idxdllist *ll" "void *data"
+.Ft void *
+.Fn idxdllist_first "struct idxdllist *ll"
+.Ft void *
+.Fn idxdllist_last "struct idxdllist *ll"
+.Ft void *
+.Fn idxdllist_lookup "struct idxdllist *ll" "const void *key"
+.Ft void *
+.Fn idxdllist_removek "struct idxdllist *ll" "void *key"
+.Sh DESCRIPTION
+The
+.Nm idxdllist
+data structure is a doubly-linked list whose elements are also held in
+a red-black tree, so that an element can be reached either by its
+position in the list or by an external key without a linear scan.
+.Pp
+The two orderings are independent.
+List order is the order in which elements are inserted through
+.Fn idxdllist_insert_head
+and
+.Fn idxdllist_insert_tail
+and is walked from either end with
+.Fn idxdllist_first
+and
+.Fn idxdllist_last .
+The tree provides O(log n) lookup and removal by key, ordered by the
+user-supplied
+.Fa cmp
+function.
+This split makes the structure convenient for tracking items that need
+both a recency order and keyed access, such as per-client timeouts:
+re-insert an element at the head each time it is touched so the least
+recently used sits at
+.Fn idxdllist_last ,
+while
+.Fn idxdllist_lookup
+still finds any element by key.
+.Pp
+The list stores opaque
+.Vt "void *"
+payloads.
+Each payload is held in exactly one element; the list retains only the
+pointer and never duplicates, refcounts, or frees the bytes it points
+to.
+.Pp
+.Fn idxdllist_init
+initializes
+.Fa ll
+in place with the comparator
+.Fa cmp ,
+which orders two payloads with the same return-value convention as
+.Xr qsort 3 .
+Keys are unique under
+.Fa cmp :
+two payloads that compare equal cannot both be present.
+.Pp
+.Fn idxdllist_insert_head
+and
+.Fn idxdllist_insert_tail
+add
+.Fa data
+at the head or the tail of the list, respectively, and index it in the
+tree.
+The key is taken from
+.Fa data
+through
+.Fa cmp ,
+so an insertion whose key already exists is rejected and nothing is
+added.
+.Pp
+.Fn idxdllist_first
+and
+.Fn idxdllist_last
+return the payload at the head or the tail of the list without removing
+it, or
+.Dv NULL
+if the list is empty.
+.Pp
+.Fn idxdllist_lookup
+returns the payload whose key equals
+.Fa key
+under
+.Fa cmp ,
+or
+.Dv NULL
+if no such element is present; the list is not modified.
+.Fa key
+need not be a full payload: because
+.Fa cmp
+inspects only the key fields, a stack instance of the payload type with
+those fields set is sufficient.
+.Pp
+.Fn idxdllist_removek
+removes the element whose key equals
+.Fa key ,
+unlinking it from both the list and the tree, and returns its payload.
+The caller becomes responsible for freeing the payload.
+.Pp
+There is no bulk-free entry point and no destructor callback: a caller
+tearing the structure down drains it with
+.Fn idxdllist_removek
+(or repeated
+.Fn idxdllist_first
+/
+.Fn idxdllist_last
+followed by
+.Fn idxdllist_removek )
+and frees each returned payload itself.
+.Sh RETURN VALUES
+.Fn idxdllist_init ,
+.Fn idxdllist_insert_head ,
+and
+.Fn idxdllist_insert_tail
+return 0 on success and \-1 on failure with
+.Va errno
+set.
+.Pp
+.Fn idxdllist_first ,
+.Fn idxdllist_last ,
+.Fn idxdllist_lookup ,
+and
+.Fn idxdllist_removek
+return the relevant payload, or
+.Dv NULL
+when the list is empty, no element matches, or an argument is invalid.
+These functions set
+.Va errno
+to
+.Er EINVAL
+on an invalid argument but do not otherwise set it, so
+.Dv NULL
+alone does not distinguish an empty list or absent key from an error;
+clear and check
+.Va errno
+if the distinction matters.
+.Sh ERRORS
+.Fn idxdllist_init
+fails with:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa ll
+or
+.Fa cmp
+is
+.Dv NULL .
+.El
+.Pp
+.Fn idxdllist_insert_head
+and
+.Fn idxdllist_insert_tail
+fail with:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa ll
+or
+.Fa data
+is
+.Dv NULL .
+.It Bq Er EEXIST
+An element with the same key under
+.Fa cmp
+is already present; the list is left unchanged.
+.It Bq Er ENOMEM
+The new element could not be allocated.
+.El
+.Pp
+.Fn idxdllist_first
+and
+.Fn idxdllist_last
+fail with:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa ll
+is
+.Dv NULL .
+.El
+.Pp
+.Fn idxdllist_lookup
+and
+.Fn idxdllist_removek
+fail with:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa ll
+or
+.Fa key
+is
+.Dv NULL .
+.El
+.Sh THREAD SAFETY
+.Nm
+provides no internal locking.
+A single
+.Vt "struct idxdllist"
+must not be used concurrently from multiple threads without external
+synchronisation.
+Independent lists may be used from independent threads.
+.Sh SEE ALSO
+.Xr idxheap 3
+.Sh HISTORY
+.Nm
+first appeared in
+.Sy mdr
+0.10.0 .
+.Sh AUTHORS
+.An Pascal Lalonde Aq Mt plalonde@overnet.ca

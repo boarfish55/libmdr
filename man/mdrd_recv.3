@@ -12,7 +12,7 @@
 .Nm mdrd_beout_ok ,
 .Nm mdrd_beout_error ,
 .Nm mdrd_besession_set_data ,
-.Nm mdrd_purge_sessions ,
+.Nm mdrd_purge_all_sessions ,
 .Nm mdrd_purge_sessions_cb
 .Nd backend-side API for an mdrd-spawned service
 .Sh SYNOPSIS
@@ -37,7 +37,11 @@
 .Fa "void (*free_data)(void *)"
 .Fc
 .Ft int
-.Fn mdrd_purge_sessions "struct mdrd_recvhdl *mrh" "time_t age_seconds"
+.Fo mdrd_purge_all_sessions
+.Fa "struct mdrd_recvhdl *mrh"
+.Fa "void (*cb)(struct mdrd_besession *, void *)"
+.Fa "void *cbargs"
+.Fc
 .Ft int
 .Fo mdrd_purge_sessions_cb
 .Fa "struct mdrd_recvhdl *mrh"
@@ -63,9 +67,8 @@ Sessions persist across requests from the same client and are torn down
 when mdrd reports the client has closed, when the back-end explicitly
 flags
 .Dv MDRD_BEOUT_FCLOSE
-on a response, or when
-.Fn mdrd_purge_sessions
-reaps them by age.
+on a response, or when the back-end frees them with
+.Fn mdrd_purge_all_sessions .
 .Pp
 .Fn mdrd_recv
 reads one message from mdrd into
@@ -153,22 +156,54 @@ invoked when the session is freed.
 This is the canonical place for back-ends to keep per-connection state
 (authenticated identity, prepared statement handles, etc.).
 .Pp
-.Fn mdrd_purge_sessions
-walks the session table and frees any session that has been idle for at
-least
-.Fa age_seconds .
-The session bound to
-.Fa mrh\->session
-.Pq if any
-is preserved.
-.Fn mdrd_purge_sessions_cb
-behaves identically but invokes
+.Fn mdrd_purge_all_sessions
+frees every session in the table.
+Each session is passed to
 .Fa cb
-on each session immediately before it is freed, with
-.Fa cbargs
-forwarded unchanged; useful for logging or for finalising any
-out-of-band state the back-end keeps separately from
-.Fa data .
+.Pq with Fa cbargs No forwarded unchanged
+immediately before it is freed, which is useful for logging or for
+finalising out-of-band state the back-end keeps separately from
+.Fa data ;
+pass
+.Dv NULL
+for
+.Fa cb
+when no such hook is needed.
+If
+.Fa mrh
+is non-NULL and
+.Fa mrh\->session
+is among the freed sessions, it is cleared so the handle stays safe to
+reuse.
+Pass
+.Dv NULL
+for
+.Fa mrh
+when no live recvhdl references these sessions, such as at shutdown.
+.Pp
+.Fn mdrd_purge_all_sessions
+frees sessions unconditionally, including those whose clients are still
+connected.
+Because mdrd transmits a client's certificate to the back-end only on
+the first message of a connection, a session freed while its client
+remains connected is rebuilt without its certificate on that client's
+next message.
+Back-ends that key on the client certificate should therefore only call
+this at teardown, or for clients they know to be gone.
+.Pp
+.Fn mdrd_purge_sessions_cb
+is deprecated and retained only for source compatibility.
+It forwards to
+.Fn mdrd_purge_all_sessions ,
+ignoring
+.Fa age_seconds :
+it frees every session rather than only those idle for at least
+.Fa age_seconds ,
+and no longer preserves
+.Fa mrh\->session .
+New code should call
+.Fn mdrd_purge_all_sessions
+directly.
 .Sh RETURN VALUES
 .Fn mdrd_recv
 returns:
@@ -205,7 +240,7 @@ or
 .Xr pmdr_pack 3
 .Pc .
 .Pp
-.Fn mdrd_purge_sessions
+.Fn mdrd_purge_all_sessions
 and
 .Fn mdrd_purge_sessions_cb
 return the number of sessions freed.
@@ -220,13 +255,13 @@ ptrdiff_t n;
 
 for (;;) {
 	n = mdrd_recv(&mrh, 1000);
-	if (n == 0)
-		exit(0);                /* parent closed */
+	if (n == 0) {                   /* parent closed */
+		mdrd_purge_all_sessions(&mrh, NULL, NULL);
+		exit(0);
+	}
 	if (n == MDR_FAIL) {
-		if (errno == ETIMEDOUT) {
-			mdrd_purge_sessions(&mrh, 300);
-			continue;
-		}
+		if (errno == ETIMEDOUT)
+			continue;       /* idle; do periodic work here */
 		err(1, "mdrd_recv");
 	}
 	/* echo the client's payload back */
@@ -234,8 +269,8 @@ for (;;) {
 }
 .Ed
 .Sh SEE ALSO
-.Xr mdrd 8 ,
-.Xr mdr 3
+.Xr mdr 3 ,
+.Xr mdrd 8
 .Sh HISTORY
 The
 .Nm mdrd

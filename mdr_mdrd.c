@@ -18,10 +18,6 @@
 static int              sessions_initialized = 0;
 static struct idxdllist sessions;
 
-static int   session_max_age_secs = 0;
-static void *session_purge_cbargs = NULL;
-static void(*session_purge_cb)(struct mdrd_besession *, void *);
-
 static int
 session_cmp(const void *a1, const void *a2)
 {
@@ -46,48 +42,33 @@ session_free(void *data)
 	free(s);
 }
 
-int
-mdrd_set_session_max_age(int seconds,
-    void(*cb)(struct mdrd_besession *, void *), void *cbargs)
-{
-	if (seconds < 0) {
-		errno = EINVAL;
-		return -1;
-	}
-
-	session_max_age_secs = seconds;
-	session_purge_cbargs = cbargs;
-	session_purge_cb = cb;
-	return 0;
-}
-
-int
-mdrd_purge_sessions(struct mdrd_recvhdl *mrh, time_t age_seconds)
-{
-	return mdrd_purge_sessions_cb(mrh, age_seconds, NULL, NULL);
-}
-
+/* Deprecated. */
 int
 mdrd_purge_sessions_cb(struct mdrd_recvhdl *mrh, time_t age_seconds,
     void(*cb)(struct mdrd_besession *, void *), void *cbargs)
 {
-	struct timespec        now;
+	return mdrd_purge_all_sessions(mrh, cb, cbargs);
+}
+
+/*
+ * Free every session unconditionally, running cb (if given) on each before
+ * session_free releases it. Unlike mdrd_purge_sessions, it also frees the
+ * session referenced by mrh (if any), clearing mrh->session so the handle
+ * stays safe to reuse. Pass mrh NULL if no live recvhdl references these
+ * sessions. Meant to replace mdrd_purge_sessions{,_cb}, which will be retired.
+ */
+int
+mdrd_purge_all_sessions(struct mdrd_recvhdl *mrh,
+    void(*cb)(struct mdrd_besession *, void *), void *cbargs)
+{
 	struct mdrd_besession *s;
 	int                    purged = 0;
 
-	clock_gettime(CLOCK_MONOTONIC, &now);
 	while ((s = idxdllist_last(&sessions)) != NULL) {
-		/*
-		 * Sessions at the end should be the oldest. If mrh is
-		 * not NULL, it means it was just updated in the last
-		 * iteration so if we loop over it we should also break.
-		 */
-		if (now.tv_sec - s->last_seen.tv_sec < age_seconds ||
-		    (mrh != NULL && s == mrh->session))
-			break;
-
 		if (cb != NULL)
 			cb(s, cbargs);
+		if (mrh != NULL && s == mrh->session)
+			mrh->session = NULL;
 		idxdllist_removek(&sessions, s);
 		session_free(s);
 		purged++;
@@ -292,6 +273,7 @@ mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 	char                   errmsg[64];
 	struct mdrd_besession *sess = NULL, needle, tmpsess;
 	struct umdr            um;
+	int                    remaining_ms;
 
 	uint64_t               id;
 	int                    fd;
@@ -335,25 +317,28 @@ again:
 	pfd.fd = 0;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	r = poll(&pfd, 1, timeout_ms);
+
+	/*
+	 * Block until data arrives or the caller's deadline. A negative
+	 * timeout_ms blocks indefinitely. remaining_ms is recomputed against
+	 * a fixed deadline each pass so EINTR/EAGAIN retries don't lose time.
+	 */
+	if (timeout_ms >= 0) {
+		remaining_ms = timeout_ms - elapsed_ms_since(&start);
+		if (remaining_ms < 0)
+			remaining_ms = 0;
+	} else
+		remaining_ms = -1;
+
+	r = poll(&pfd, 1, remaining_ms);
 
 	if (r == -1) {
 		if (errno != EINTR)
 			return MDR_FAIL;
-
-		timeout_ms -= elapsed_ms_since(&start);
-		if (timeout_ms <= 0) {
-			errno = ETIMEDOUT;
-			return MDR_FAIL;
-		}
 		goto again;
 	}
 
 	if (r == 0) {
-		if (session_max_age_secs > 0) {
-			mdrd_purge_sessions_cb(mrh, session_max_age_secs,
-			    session_purge_cb, session_purge_cbargs);
-		}
 		errno = ETIMEDOUT;
 		return MDR_FAIL;
 	}
@@ -362,12 +347,6 @@ again:
 	    &mdrd_fill, NULL)) == -1) {
 		if (errno != EAGAIN)
 			return MDR_FAIL;
-
-		timeout_ms -= elapsed_ms_since(&start);
-		if (timeout_ms <= 0) {
-			errno = ETIMEDOUT;
-			return MDR_FAIL;
-		}
 		goto again;
 	}
 

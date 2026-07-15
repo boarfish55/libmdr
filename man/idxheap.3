@@ -130,6 +130,11 @@ inserts
 .Fa data
 into the heap and the hash table, then sifts the new entry up to its
 ordered position.
+Keys are unique: if the hash table already holds an entry that
+.Fa match
+considers equal to
+.Fa data ,
+the call fails and nothing is inserted.
 The heap grows its internal array when the current capacity is
 exhausted; see
 .Sx GROWTH .
@@ -253,6 +258,12 @@ The heap or bucket arrays could not be allocated.
 .Fn idxheap_insert
 fails with:
 .Bl -tag -width Er
+.It Bq Er EEXIST
+An entry that
+.Fa match
+considers equal to
+.Fa data
+is already present; the heap is left unchanged.
 .It Bq Er ENOMEM
 The heap array could not be grown to accommodate the new entry.
 .El
@@ -274,6 +285,8 @@ A single
 must not be used concurrently from multiple threads without external
 synchronisation.
 Independent heaps may be used from independent threads.
+.Sh SEE ALSO
+.Xr idxdllist 3
 .Sh HISTORY
 .Nm
 first appeared in
