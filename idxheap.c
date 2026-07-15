@@ -173,6 +173,9 @@ idxheap_insert(struct idxheap *ih, void *data)
 		ih->sz *= 2;
 	}
 
+	// TODO: make idxheap use array storage instead of sparse items.
+	// Will need a slab for storage and a freelist. Also a shrink call
+	// to allow users to resize down when needed. e.g. idxheap_compact().
 	if ((item = malloc(sizeof(struct idxheap_item))) == NULL)
 		return -1;
 	item->next = NULL;

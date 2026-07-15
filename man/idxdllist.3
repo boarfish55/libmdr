@@ -13,7 +13,9 @@
 .Nm idxdllist_first ,
 .Nm idxdllist_last ,
 .Nm idxdllist_lookup ,
-.Nm idxdllist_removek
+.Nm idxdllist_removek ,
+.Nm idxdllist_move_head ,
+.Nm idxdllist_move_tail
 .Nd doubly-linked list with an indexed key lookup
 .Sh SYNOPSIS
 .In mdr/idxdllist.h
@@ -34,6 +36,10 @@
 .Fn idxdllist_lookup "struct idxdllist *ll" "const void *key"
 .Ft void *
 .Fn idxdllist_removek "struct idxdllist *ll" "void *key"
+.Ft void *
+.Fn idxdllist_move_head "struct idxdllist *ll" "const void *key"
+.Ft void *
+.Fn idxdllist_move_tail "struct idxdllist *ll" "const void *key"
 .Sh DESCRIPTION
 The
 .Nm idxdllist
@@ -123,6 +129,23 @@ removes the element whose key equals
 unlinking it from both the list and the tree, and returns its payload.
 The caller becomes responsible for freeing the payload.
 .Pp
+.Fn idxdllist_move_head
+and
+.Fn idxdllist_move_tail
+relocate the element whose key equals
+.Fa key
+to the head or the tail of the list, respectively, and return its
+payload.
+Only the list position changes: the key is unchanged, so the element
+keeps its place in the tree and no node is allocated or freed.
+The relink is O(1) once the element has been found, which makes
+.Fn idxdllist_move_head
+the natural primitive for the least-recently-used pattern above \(en
+call it each time an element is touched so the least recently used
+settles at
+.Fn idxdllist_last .
+An element already at the requested end is left in place.
+.Pp
 There is no bulk-free entry point and no destructor callback: a caller
 tearing the structure down drains it with
 .Fn idxdllist_removek
@@ -145,8 +168,10 @@ set.
 .Fn idxdllist_first ,
 .Fn idxdllist_last ,
 .Fn idxdllist_lookup ,
+.Fn idxdllist_removek ,
+.Fn idxdllist_move_head ,
 and
-.Fn idxdllist_removek
+.Fn idxdllist_move_tail
 return the relevant payload, or
 .Dv NULL
 when the list is empty, no element matches, or an argument is invalid.
@@ -202,9 +227,11 @@ is
 .Dv NULL .
 .El
 .Pp
-.Fn idxdllist_lookup
+.Fn idxdllist_lookup ,
+.Fn idxdllist_removek ,
+.Fn idxdllist_move_head ,
 and
-.Fn idxdllist_removek
+.Fn idxdllist_move_tail
 fail with:
 .Bl -tag -width Er
 .It Bq Er EINVAL

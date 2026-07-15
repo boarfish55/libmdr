@@ -11,6 +11,7 @@
 #include <mdr/tlsev.h>
 #include <mdr/util.h>
 #include <mdr/mdrd.h>
+#include <mdr/idxheap.h>
 #include "mdrd_client.h"
 
 extern struct mdrd_conf         mdrd_conf;

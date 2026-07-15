@@ -40,6 +40,8 @@ void *idxdllist_first(struct idxdllist *);
 void *idxdllist_last(struct idxdllist *);
 void *idxdllist_lookup(struct idxdllist *, const void *);
 void *idxdllist_removek(struct idxdllist *, void *);
+void *idxdllist_move_head(struct idxdllist *, const void *);
+void *idxdllist_move_tail(struct idxdllist *, const void *);
 
 __END_DECLS
 

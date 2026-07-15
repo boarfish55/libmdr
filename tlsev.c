@@ -19,14 +19,12 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <mdr/tlsev.h>
-#include <mdr/idxheap.h>
+#include <mdr/idxdllist.h>
 
 static int tlsev_data_idx = -1;
 
 static int      tlsev_peer_tree_cmp(struct tlsev_peer *, struct tlsev_peer *);
-static int      tlsev_timeout_cmp(const void *, const void *);
-static int      tlsev_match(const void *, const void *);
-static uint32_t tlsev_hash(const void *);
+static int      tlsev_fd_cmp(const void *, const void *);
 static int      tlsev_grow_events_buffer(struct tlsev_listener *);
 static int      bio_pending_x(BIO *);
 #ifndef __linux__
@@ -73,43 +71,16 @@ RB_PROTOTYPE(tlsev_peer_tree, tlsev_peer, entry, tlsev_peer_tree_cmp);
 RB_GENERATE(tlsev_peer_tree, tlsev_peer, entry, tlsev_peer_tree_cmp);
 #pragma GCC visibility pop
 
+/*
+ * Key comparator for the tlsev_store index. The store is keyed by fd;
+ * recency is carried by list position, not by the comparator, so
+ * timeouts are handled by moving a touched entry to the head and
+ * expiring from the tail (see tlsev_in/tlsev_out and the purge loop).
+ */
 static int
-tlsev_timeout_cmp(const void *k1, const void *k2)
+tlsev_fd_cmp(const void *k1, const void *k2)
 {
-	struct timespec *t1, *t2;
-
-	t1 = &((struct tlsev *)k1)->last_used_at;
-	t2 = &((struct tlsev *)k2)->last_used_at;
-
-	/*
-	 * Make sure the smallest integer (we're dealing with a last_used
-	 * timestamp) makes it to the top of the heap so it can be purged
-	 * when idle.
-	 */
-	if (t1->tv_sec < t2->tv_sec ||
-	    (t1->tv_sec == t2->tv_sec && t1->tv_nsec < t2->tv_nsec))
-		return 1;
-
-	if (t1->tv_sec > t2->tv_sec ||
-	    (t1->tv_sec == t2->tv_sec && t1->tv_nsec > t2->tv_nsec))
-		return -1;
-
-	return 0;
-}
-
-static int
-tlsev_match(const void *k1, const void *k2)
-{
-	struct tlsev *t1 = (struct tlsev *)k1;
-	struct tlsev *t2 = (struct tlsev *)k2;
-
-	return t1->fd == t2->fd;
-}
-
-static uint32_t
-tlsev_hash(const void *t)
-{
-	return ((struct tlsev *)t)->fd;
+	return ((struct tlsev *)k1)->fd - ((struct tlsev *)k2)->fd;
 }
 
 static int
@@ -298,8 +269,8 @@ tlsev_create(struct tlsev_listener *l, int fd, SSL_CTX *ctx,
 		RB_INSERT(tlsev_peer_tree, &l->peer_tree, p);
 	}
 
-	if (idxheap_insert(&l->tlsev_store, t) == -1) {
-		XERRF(e, XLOG_ERRNO, errno, "idxheap_insert");
+	if (idxdllist_insert_head(&l->tlsev_store, t) == -1) {
+		XERRF(e, XLOG_ERRNO, errno, "idxdllist_insert_head");
 		goto fail;
 	}
 
@@ -331,7 +302,7 @@ tlsev_close(struct tlsev *t)
 		t->client_cb_data = NULL;
 	}
 
-	if ((struct tlsev *)idxheap_removek(&t->listener->tlsev_store, t) != t)
+	if ((struct tlsev *)idxdllist_removek(&t->listener->tlsev_store, t) != t)
 		abort();
 
 	if ((p = tlsev_peer_tree_find(t->listener,
@@ -370,8 +341,8 @@ tlsev_in(struct tlsev_listener *l, struct tlsev *t, struct xerr *e)
 	char buf[TLSEV_IO_SIZE];
 
 	clock_gettime(CLOCK_MONOTONIC, &t->last_used_at);
-	if (idxheap_update(&l->tlsev_store, t) == NULL)
-		xlog(LOG_ERR, NULL, "%s: idxheap_update: returned NULL "
+	if (idxdllist_move_head(&l->tlsev_store, t) == NULL)
+		xlog(LOG_ERR, NULL, "%s: idxdllist_move_head: returned NULL "
 		    "for fd %d", __func__, t->fd);
 
 again:
@@ -470,8 +441,8 @@ tlsev_out(struct tlsev_listener *l, struct tlsev *t, struct xerr *e)
 	char    *bio_data;
 
 	clock_gettime(CLOCK_MONOTONIC, &t->last_used_at);
-	if (idxheap_update(&l->tlsev_store, t) == NULL)
-		xlog(LOG_ERR, NULL, "%s: idxheap_update: returned NULL "
+	if (idxdllist_move_head(&l->tlsev_store, t) == NULL)
+		xlog(LOG_ERR, NULL, "%s: idxdllist_move_head: returned NULL "
 		    "for fd %d", __func__, t->fd);
 
 	/*
@@ -651,7 +622,7 @@ tlsev_new_client(struct tlsev_listener *l, int fd,
 	}
 	return 0;
 fail:
-	if ((struct tlsev *)idxheap_removek(&l->tlsev_store, t) != t)
+	if ((struct tlsev *)idxdllist_removek(&l->tlsev_store, t) != t)
 		abort();
 	if ((p = tlsev_peer_tree_find(l,
 	    (struct sockaddr *)&t->peer_addr)) != NULL) {
@@ -890,17 +861,13 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		if (fcntl(lsock[n], F_SETFL, O_NONBLOCK) == -1)
 			return -1;
 
-	if (idxheap_init(&l->tlsev_store,
-	    (l->max_clients / 2 < 1) ? 2 : l->max_clients / 2,
-	    &tlsev_timeout_cmp, &tlsev_match, NULL, &tlsev_hash))
+	if (idxdllist_init(&l->tlsev_store, &tlsev_fd_cmp))
 		return -1;
 
 	RB_INIT(&l->peer_tree);
 	l->lsock = reallocarray(NULL, sizeof(int), l->lsock_len);
-	if (l->lsock == NULL) {
-		idxheap_free(&l->tlsev_store);
+	if (l->lsock == NULL)
 		return -1;
-	}
 	memcpy(l->lsock, lsock, sizeof(int) * l->lsock_len);
 #ifndef __linux__
 	l->max_events = l->max_clients + l->lsock_len;
@@ -908,21 +875,18 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 	l->ch = reallocarray(NULL, sizeof(struct kevent), l->max_ch);
 	if (l->ch == NULL) {
 		free(l->lsock);
-		idxheap_free(&l->tlsev_store);
 		return -1;
 	}
 	l->events = malloc(sizeof(struct kevent) * l->max_events);
 	if (l->events == NULL) {
 		free(l->lsock);
 		free(l->ch);
-		idxheap_free(&l->tlsev_store);
 		return -1;
 	}
 	if ((l->kq = kqueue()) == -1) {
 		free(l->lsock);
 		free(l->ch);
 		free(l->events);
-		idxheap_free(&l->tlsev_store);
 		return -1;
 	}
 	for (n = 0; n < l->lsock_len; n++)
@@ -931,7 +895,6 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		free(l->lsock);
 		free(l->ch);
 		free(l->events);
-		idxheap_free(&l->tlsev_store);
 		close(l->kq);
 		return -1;
 	}
@@ -941,11 +904,9 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 	l->events = malloc(sizeof(struct epoll_event) * l->max_events);
 	if (l->events == NULL) {
 		free(l->lsock);
-		idxheap_free(&l->tlsev_store);
 		return -1;
 	}
 	if ((l->epollfd = epoll_create1(0)) == -1) {
-		idxheap_free(&l->tlsev_store);
 		free(l->lsock);
 		free(l->events);
 		return -1;
@@ -956,7 +917,6 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		ev.data.fd = l->lsock[n];
 		if (epoll_ctl(l->epollfd, EPOLL_CTL_ADD,
 		    l->lsock[n], &ev) == -1) {
-			idxheap_free(&l->tlsev_store);
 			free(l->lsock);
 			free(l->events);
 			close(l->epollfd);
@@ -1113,9 +1073,8 @@ tlsev_destroy(struct tlsev_listener *l)
 {
 	struct tlsev *t;
 
-	while ((t = idxheap_top(&l->tlsev_store)) != NULL)
+	while ((t = idxdllist_first(&l->tlsev_store)) != NULL)
 		tlsev_close(t);
-	idxheap_free(&l->tlsev_store);
 
 	if (l->fd_callbacks)
 		free(l->fd_callbacks);
@@ -1161,7 +1120,7 @@ tlsev_get(struct tlsev_listener *l, int fd)
 {
 	struct tlsev key;
 	key.fd = fd;
-	return idxheap_lookup(&l->tlsev_store, &key);
+	return idxdllist_lookup(&l->tlsev_store, &key);
 }
 
 struct tlsev *
@@ -1313,7 +1272,7 @@ tlsev_poll(struct tlsev_listener *l)
 		    ((l->socket_timeout_max - l->socket_timeout_min) *
 		     l->active_clients / l->max_clients);
 
-		t = idxheap_peek(&l->tlsev_store, 0);
+		t = idxdllist_last(&l->tlsev_store);
 		while (t != NULL) {
 			if (now.tv_sec < t->last_used_at.tv_sec + timeout ||
 			    (now.tv_sec == t->last_used_at.tv_sec + timeout &&
@@ -1324,7 +1283,7 @@ tlsev_poll(struct tlsev_listener *l)
 			    "fd %d after %lds; closing socket", t->fd,
 			    now.tv_sec - t->last_used_at.tv_sec);
 			tlsev_close(t);
-			t = idxheap_peek(&l->tlsev_store, 0);
+			t = idxdllist_last(&l->tlsev_store);
 		}
 	}
 

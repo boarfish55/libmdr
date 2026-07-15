@@ -13,7 +13,7 @@
 #include <openssl/x509.h>
 #include <netdb.h>
 #include <signal.h>
-#include <mdr/idxheap.h>
+#include <mdr/idxdllist.h>
 #include <mdr/xlog.h>
 
 #define TLSEV_IO_SIZE     65536      /* Must be no larger than INT_MAX,
@@ -73,7 +73,7 @@ struct tlsev_listener {
 	int                     socket_timeout_max;
 	int                     tlsev_data_idx;
 	uint64_t                next_id;
-	struct idxheap          tlsev_store;
+	struct idxdllist        tlsev_store;
 	struct tlsev_peer_tree  peer_tree;
 	struct timespec         last_purge;
 	volatile sig_atomic_t   shutdown_triggered;

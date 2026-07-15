@@ -36,8 +36,8 @@ A
 service is built around a single
 .Vt "struct tlsev_listener" .
 The listener owns the listening sockets, the per-client session table,
-the timeout heap, and a peer-tree used to enforce per-IP connection
-caps.
+its idle-timeout ordering (a least-recently-used list), and a peer-tree
+used to enforce per-IP connection caps.
 .Pp
 Each accepted client is represented by a
 .Vt "struct tlsev" .

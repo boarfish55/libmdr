@@ -176,3 +176,83 @@ idxdllist_removek(struct idxdllist *ll, void *key)
 	free(i);
 	return data;
 }
+
+/*
+ * Move the element keyed by 'key' to the head of the list without
+ * touching the tree: the key is unchanged, so its tree position is
+ * unchanged. Used to record recency (LRU) in O(log n) for the find
+ * and O(1) for the relink, with no allocation. Returns the payload,
+ * or NULL if not found or on error.
+ */
+void *
+idxdllist_move_head(struct idxdllist *ll, const void *key)
+{
+	struct idxdllist_item  k, *i;
+
+	if (ll == NULL || key == NULL) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	k.data = (void *)key;
+	k.cmp = ll->cmp;
+	if ((i = RB_FIND(idxdllist_tree, &ll->t, &k)) == NULL)
+		return NULL;
+
+	/* Already at the head: nothing to relink. */
+	if (i->prev == NULL)
+		return i->data;
+
+	/* Unlink from current position (i has a prev, so it isn't head). */
+	i->prev->next = i->next;
+	if (i->next != NULL)
+		i->next->prev = i->prev;
+	else
+		ll->ltail = i->prev;
+
+	/* Splice at the head (lhead is non-NULL: i wasn't the head). */
+	i->prev = NULL;
+	i->next = ll->lhead;
+	ll->lhead->prev = i;
+	ll->lhead = i;
+	return i->data;
+}
+
+/*
+ * Move the element keyed by 'key' to the tail of the list without
+ * touching the tree, mirroring idxdllist_move_head. Returns the
+ * payload, or NULL if not found or on error.
+ */
+void *
+idxdllist_move_tail(struct idxdllist *ll, const void *key)
+{
+	struct idxdllist_item  k, *i;
+
+	if (ll == NULL || key == NULL) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	k.data = (void *)key;
+	k.cmp = ll->cmp;
+	if ((i = RB_FIND(idxdllist_tree, &ll->t, &k)) == NULL)
+		return NULL;
+
+	/* Already at the tail: nothing to relink. */
+	if (i->next == NULL)
+		return i->data;
+
+	/* Unlink from current position (i has a next, so it isn't tail). */
+	i->next->prev = i->prev;
+	if (i->prev != NULL)
+		i->prev->next = i->next;
+	else
+		ll->lhead = i->next;
+
+	/* Splice at the tail (ltail is non-NULL: i wasn't the tail). */
+	i->next = NULL;
+	i->prev = ll->ltail;
+	ll->ltail->next = i;
+	ll->ltail = i;
+	return i->data;
+}
