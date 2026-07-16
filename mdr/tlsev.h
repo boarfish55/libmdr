@@ -114,10 +114,14 @@ struct tlsev {
 	uint64_t               id;
 	int                    fd;
 	int                    reads_paused;
+	int                    held;
 	int                    rcvlowat;
 	int                    tlswant;
 	int                    drain;
 	struct timespec        last_used_at;
+
+	int                    poll_reads;
+	int                    poll_writes;
 
 	SSL                   *ssl;
 	BIO                   *r;
@@ -163,6 +167,7 @@ X509                *tlsev_peer_cert(struct tlsev *);
 struct sockaddr_in6 *tlsev_peer(struct tlsev *);
 int                  tlsev_reply(struct tlsev *, const unsigned char *, int);
 void                 tlsev_drain(struct tlsev *);
+int                  tlsev_hold(struct tlsev *, int);
 size_t               tlsev_outbufsz(struct tlsev *);
 uint64_t             tlsev_id(struct tlsev *);
 int                  tlsev_fd(struct tlsev *);

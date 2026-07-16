@@ -593,6 +593,7 @@ tlsev_new_client(struct tlsev_listener *l, int fd,
 		xlog(LOG_ERR, &e, "tlsev_create");
 		return -1;
 	}
+	t->poll_reads = 1;
 #ifdef __linux__
 	bzero(&ev, sizeof(ev));
 	ev.events = EPOLLIN;
@@ -637,13 +638,109 @@ fail:
 }
 
 static int
+tlsev_poll_reads(struct tlsev *t, int on)
+{
+#ifdef __linux__
+	struct epoll_event ev;
+#endif
+	if (on) {
+		if (t->poll_reads)
+			return 0;
+#ifdef __linux__
+		ev.data.fd = t->fd;
+		ev.events = (t->poll_writes) ? EPOLLIN|EPOLLOUT : EPOLLIN;
+		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
+		    t->fd, &ev) == -1) {
+			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+			return -1;
+		}
+#else
+		if (kq_ev_set(t->listener, t->fd, EVFILT_READ, EV_ADD) == -1) {
+			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
+			return -1;
+		}
+#endif
+	} else {
+		if (!t->poll_reads)
+			return 0;
+#ifdef __linux__
+		ev.data.fd = t->fd;
+		ev.events = (t->poll_writes) ? EPOLLOUT: 0;
+		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
+		    t->fd, &ev) == -1) {
+			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+			return -1;
+		}
+#else
+		if (kq_ev_set(t->listener, t->fd, EVFILT_READ,
+		    EV_DELETE) == -1) {
+			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
+			return -1;
+		}
+#endif
+	}
+	t->poll_reads = on;
+	return 0;
+}
+
+static int
+tlsev_reads_update(struct tlsev *t)
+{
+	return tlsev_poll_reads(t, !t->reads_paused && !t->held);
+}
+
+static int
+tlsev_poll_writes(struct tlsev *t, int on)
+{
+#ifdef __linux__
+	struct epoll_event ev;
+#endif
+	if (on) {
+		if (t->poll_writes)
+			return 0;
+#ifdef __linux__
+		ev.data.fd = t->fd;
+		ev.events = (t->poll_reads) ? EPOLLIN|EPOLLOUT : EPOLLOUT;
+		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
+		    t->fd, &ev) == -1) {
+			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+			return -1;
+		}
+#else
+		if (kq_ev_set(t->listener, t->fd, EVFILT_WRITE, EV_ADD) == -1) {
+			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
+			return -1;
+		}
+#endif
+	} else {
+		if (!t->poll_writes)
+			return 0;
+#ifdef __linux__
+		ev.data.fd = t->fd;
+		ev.events = (t->poll_reads) ? EPOLLIN: 0;
+		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
+		    t->fd, &ev) == -1) {
+			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+			return -1;
+		}
+#else
+		if (kq_ev_set(t->listener, t->fd, EVFILT_WRITE,
+		    EV_DELETE) == -1) {
+			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
+			return -1;
+		}
+#endif
+	}
+	t->poll_writes = on;
+	return 0;
+}
+
+static int
 tlsev_ev_read(struct tlsev_listener *l, struct tlsev *t)
 {
 	int         r;
 	struct xerr e;
-#ifdef __linux__
-	struct epoll_event   ev;
-#endif
+
 	if ((r = tlsev_in(l, t, xerrz(&e))) == -1) {
 		if (xerr_is(&e, XLOG_APP, XLOG_CALLBACK_ERR)) {
 			xlog(LOG_WARNING, &e, "fd=%d", t->fd);
@@ -681,24 +778,9 @@ tlsev_ev_read(struct tlsev_listener *l, struct tlsev *t)
 	 * If we processed an SSL handshake in tlsev_in() above, we may
 	 * have bytes to send out, so start polling for write.
 	 */
-	if (tlsev_outbufsz(t) > 0) {
-#ifdef __linux__
-		bzero(&ev, sizeof(ev));
-		ev.data.fd = t->fd;
-		ev.events = EPOLLIN|EPOLLOUT;
-		if (epoll_ctl(l->epollfd, EPOLL_CTL_MOD,
-		    t->fd, &ev) == -1) {
-			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
-			tlsev_close(t);
-			return -1;
-		}
-#else
-		if (kq_ev_set(l, t->fd, EVFILT_WRITE, EV_ADD) == -1) {
-			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-			tlsev_close(t);
-			return -1;
-		}
-#endif
+	if (tlsev_outbufsz(t) > 0 && tlsev_poll_writes(t, 1) == -1) {
+		tlsev_close(t);
+		return -1;
 	}
 
 	if (r == -1) {
@@ -717,9 +799,7 @@ static int
 tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 {
 	struct xerr e;
-#ifdef __linux__
-	struct epoll_event   ev;
-#endif
+
 	if (tlsev_out(l, t, xerrz(&e)) == -1) {
 		xlog(LOG_ERR, &e, "write on fd %d", t->fd);
 		tlsev_close(t);
@@ -736,43 +816,25 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 	if (tlsev_outbufsz(t) == 0) {
 		if (t->drain) {
 			tlsev_close(t);
-		} else {
-			xlog(LOG_DEBUG, NULL, "no pending bytes; "
-			    "disabling writes on fd %d", t->fd);
-#ifdef __linux__
-			bzero(&ev, sizeof(ev));
-			ev.data.fd = t->fd;
-			ev.events = EPOLLIN;
-			if (epoll_ctl(l->epollfd, EPOLL_CTL_MOD, t->fd, &ev) == -1) {
-				xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+			return 0;
+		}
+
+		xlog(LOG_DEBUG, NULL, "no pending bytes; disabling writes "
+		    "on fd %d", t->fd);
+		if (tlsev_poll_writes(t, 0) == -1) {
+			tlsev_close(t);
+			return -1;
+		}
+		if (t->reads_paused) {
+			/*
+			 * If reads were paused because we had pending data, we
+			 * can now resume them since we have nothing else to
+			 * send.
+			 */
+			t->reads_paused = 0;
+			if (tlsev_reads_update(t) == -1) {
 				tlsev_close(t);
 				return -1;
-			}
-#else
-			if (kq_ev_set(l, t->fd, EVFILT_WRITE, EV_DELETE) == -1) {
-				xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-				tlsev_close(t);
-				return -1;
-			}
-#endif
-			if (t->reads_paused) {
-				/*
-				 * If reads were paused because we had pending
-				 * data, we can now resume them since we have
-				 * nothing else to send.
-				 */
-				t->reads_paused = 0;
-#ifndef __linux__
-				if (kq_ev_set(l, t->fd, EVFILT_READ,
-				    EV_ADD) == -1) {
-					xlog_strerror(LOG_ERR, errno,
-					    "kq_ev_set");
-					tlsev_close(t);
-					return -1;
-				}
-				xlog(LOG_DEBUG, NULL,
-				    "reenabling reads on fd %d", t->fd);
-#endif
 			}
 		}
 	} else {
@@ -785,23 +847,10 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 		 */
 		if (!t->reads_paused) {
 			t->reads_paused = 1;
-#ifdef __linux__
-			bzero(&ev, sizeof(ev));
-			ev.data.fd = t->fd;
-			ev.events = EPOLLOUT;
-			if (epoll_ctl(l->epollfd, EPOLL_CTL_MOD,
-			    t->fd, &ev) == -1) {
-				xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+			if (tlsev_reads_update(t) == -1) {
 				tlsev_close(t);
 				return -1;
 			}
-#else
-			if (kq_ev_set(l, t->fd, EVFILT_READ, EV_DELETE) == -1) {
-				xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-				tlsev_close(t);
-				return -1;
-			}
-#endif
 			l->counters.read_pauses++;
 			xlog(LOG_DEBUG, NULL, "pausing reads for fd %d", t->fd);
 		}
@@ -1136,10 +1185,8 @@ tlsev_get_by_ctx(X509_STORE_CTX *ctx)
 int
 tlsev_reply(struct tlsev *t, const unsigned char *buf, int len)
 {
-	int                r, writes_on = (tlsev_outbufsz(t) > 0);
-#ifdef __linux__
-	struct epoll_event ev;
-#endif
+	int r;
+
 	errno = 0;
 	if ((r = SSL_write(t->ssl, buf, len)) <= 0) {
 		xlog(LOG_ERR, NULL, "%s: SSL_write: %s", __func__,
@@ -1161,28 +1208,9 @@ tlsev_reply(struct tlsev *t, const unsigned char *buf, int len)
 	 * Start polling for write if we previously had no pending writes,
 	 * meaning polling would have been turned off...
 	 */
-	if (!writes_on) {
-		/*
-		 * We can't free t on error here because some callers have
-		 * no way to know if it was freed or not based on how the
-		 * error is propagaged.
-		 */
-#ifdef __linux__
-		bzero(&ev, sizeof(ev));
-		ev.data.fd = t->fd;
-		ev.events = EPOLLIN|EPOLLOUT;
-		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD, t->fd,
-		    &ev) == -1) {
-			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
-			return -1;
-		}
-#else
-		if (kq_ev_set(t->listener, t->fd, EVFILT_WRITE, EV_ADD) == -1) {
-			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-			return -1;
-		}
-#endif
-	}
+	if (tlsev_poll_writes(t, 1) == -1)
+		return -1;
+
 	/*
 	 * Then update wpending with the new amount of raw bytes pending.
 	 */
@@ -1195,6 +1223,13 @@ void
 tlsev_drain(struct tlsev *t)
 {
 	t->drain = 1;
+}
+
+int
+tlsev_hold(struct tlsev *t, int on)
+{
+	t->held = on;
+	return tlsev_reads_update(t);
 }
 
 static int
@@ -1382,7 +1417,23 @@ tlsev_poll(struct tlsev_listener *l)
 			}
 			continue;
 		}
-
+#ifdef __linux__
+		if (evtype == TLSEV_NONE &&
+		    (l->events[n].events & (EPOLLERR|EPOLLHUP))) {
+			/*
+			 * Socket died while fully disarmed (held/paused);
+			 * no read or write handler will run to see the
+			 * error, so reap it here.
+			 *
+			 * Nothing to do for kqueue. No event will be generated
+			 * if neither EVFILT_READ/WRITE is set.
+			 */
+			xlog(LOG_DEBUG, NULL, "error/hangup on disarmed fd %d",
+			    t->fd);
+			tlsev_close(t);
+			continue;
+		}
+#endif
 		/*
 		 * We process writes before reads to keep our
 		 * buffers small if possible.
@@ -1410,7 +1461,8 @@ tlsev_poll(struct tlsev_listener *l)
 					continue;
 			}
 #endif
-			tlsev_ev_read(l, t);
+			if (!t->held)
+				tlsev_ev_read(l, t);
 		}
 	}
 	return 0;
