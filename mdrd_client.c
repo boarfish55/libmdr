@@ -40,6 +40,7 @@ struct client {
 	size_t              msgq_len;
 	size_t              msgq_bytes;
 	int                 send_cert;
+	int                 backed_off;
 };
 
 static struct {
@@ -79,6 +80,7 @@ client_priq_cmp(const void *a1, const void *a2)
 }
 
 static void client_dequeue_msg(struct client *, struct client_msg *);
+static int error_reply(struct tlsev *, enum mdr_err_code, const char *);
 
 static int
 client_priq_match(const void *a1, const void *a2)
@@ -304,6 +306,25 @@ client_dequeue_msg(struct client *c, struct client_msg *msg)
 		idxheap_removek(&client_priq, c);
 	else
 		idxheap_update(&client_priq, c);
+
+	if (tlsev_held(c->t) &&
+	    c->msgq_bytes <= (mdrd_conf.max_queued_bytes / 2)) {
+		if (tlsev_hold(c->t, 0) == -1) {
+			/*
+			 * Reads stay off, so this client would sit dead
+			 * until the session timeout; send it an error and
+			 * close it instead. The reply also guarantees a
+			 * pending write, which the drain needs to complete.
+			 */
+			xlog_strerror(LOG_ERR, errno, "%s: tlsev_hold",
+			    __func__);
+			error_reply(c->t, MDR_ERR_FAIL, "failed");
+			tlsev_drain(c->t);
+			return;
+		}
+		xlog(LOG_DEBUG, NULL, "%s: reenabling reads for "
+		    "client %" PRIu64, __func__, tlsev_id(c->t));
+	}
 }
 
 static int
@@ -384,8 +405,14 @@ client_add_bytes(struct client *c, const char *buf, size_t n,
 	struct client_msg *m;
 	uint64_t           sz_hdr, cp;
 
-	// TODO: add a mechanism to tlsev to make a client backoff
-	// once we reach mdrd_conf.max_queued_bytes.
+	if (c->msgq_bytes > mdrd_conf.max_queued_bytes && !tlsev_held(c->t)) {
+		if (tlsev_hold(c->t, 1) == -1)
+			return XERRF(e, XLOG_ERRNO, errno, "tlsev_hold");
+		// TODO: counter
+		xlog(LOG_NOTICE, NULL, "%s: client %" PRIu64 " reached queued "
+		    "bytes limit (%" PRIu64 "); disabling reads", __func__,
+		    tlsev_id(c->t), mdrd_conf.max_queued_bytes);
+	}
 
 	/*
 	 * Check to see if we already have a partial message. If so,
@@ -517,6 +544,7 @@ client_msg_in_cb(struct tlsev *t, const char *buf, size_t n, void **data)
 		c->msgq_len = 0;
 		c->msgq_bytes = 0;
 		c->send_cert = 1;
+		c->backed_off = 0;
 	}
 
 	if (client_add_bytes(c, buf, n, xerrz(&e)) == -1) {
@@ -524,8 +552,11 @@ client_msg_in_cb(struct tlsev *t, const char *buf, size_t n, void **data)
 		if (xerr_is(&e, XLOG_APP, XLOG_RANGE)) {
 			error_reply(c->t, MDR_ERR_SZEX,
 			    "maximum message size exceeded");
-		} else
+		} else if (e.sp == XLOG_ERRNO) {
+			error_reply(t, MDR_ERR_BEFAIL, "backend failed");
+		} else {
 			error_reply(t, MDR_ERR_FAIL, "failed");
+		}
 		return -1;
 	}
 
@@ -626,9 +657,9 @@ client_dispatch_msg(void)
 		switch (errno) {
 		case EAGAIN:
 			error_reply(c->t, MDR_ERR_BADMSG, "bad message");
-			client_dequeue_msg(c, msg);
 			idxheap_removek(&client_priq, c);
 			tlsev_drain(c->t);
+			client_dequeue_msg(c, msg);
 			break;
 		case ENOTSUP:
 			xlog_strerror(LOG_ERR, errno,
@@ -644,8 +675,6 @@ client_dispatch_msg(void)
 			error_reply(c->t, MDR_ERR_BADMSG,
 			    "invalid message header");
 
-			client_dequeue_msg(c, msg);
-
 			/*
 			 * Don't attempt to process this client anymore.
 			 * We're probably out of sync and won't be able
@@ -653,13 +682,14 @@ client_dispatch_msg(void)
 			 */
 			idxheap_removek(&client_priq, c);
 			tlsev_drain(c->t);
+			client_dequeue_msg(c, msg);
 			break;
 		default:
 			xlog_strerror(LOG_ERR, errno,
 			    "%s: umdr_init", __func__);
 			error_reply(c->t, MDR_ERR_BEFAIL, "backend failure");
-			client_dequeue_msg(c, msg);
 			tlsev_drain(c->t);
+			client_dequeue_msg(c, msg);
 		}
 		return 1;
 	}
@@ -750,6 +780,7 @@ backend_msg_in_cb(int fd)
 	struct pmdr      reply;
 	char             reply_buf[32];
 	struct tlsev    *t;
+	struct client   *c;
 	uint64_t         id;
 	int              tlsfd, r;
 	uint32_t         beout_flags;
@@ -768,11 +799,6 @@ backend_msg_in_cb(int fd)
 		    "%s: mdr_buf_from_fd: EOF from backend", __func__);
 		goto fail;
 	}
-
-	// TODO: we need an "out" queue of messages tied to a tlsev,
-	// that we can retry during listener_tasks. When our outqueue
-	// is full we could send a backoff message to the backend
-	// for this session ID.
 
 	if (umdr_init(&beout, backend_beout_buf, r, MDR_FNONE) == MDR_FAIL) {
 		xlog_strerror(LOG_ERR, errno,
@@ -824,7 +850,7 @@ backend_msg_in_cb(int fd)
 
 	if ((t = tlsev_get(&listener, tlsfd)) == NULL) {
 		xlog(LOG_ERR, NULL,
-		    "%s: tlsev_get on fd %d not found", __func__, fd);
+		    "%s: tlsev_get on fd %d not found", __func__, tlsfd);
 		pv[0].type = MDR_U64;
 		pv[0].v.u64 = id;
 		if (pmdr_pack(&reply, mdr_msg_mdrd_besesserr,
@@ -874,20 +900,32 @@ backend_msg_in_cb(int fd)
 
 	listener_counters.messages_out++;
 
-	/*
-	 * TODO: backend could overflow us here. We should cap how many
-	 * bytes pending we have and create a message to tell our backend
-	 * to stop pause message for this client.
-	 *
-	 * Check the result of tlsev_outbufsz(t) and determine what's
-	 * acceptable.
-	 *
-	 * This only matters in a "streaming" situation where we don't
-	 * have 1:1 requests/replies. We'll need a message serial number
-	 * to properly inform the backend where to resme.
-	 * The code above assumes we get a "beout" from the backend,
-	 * always, so it's not yet able to support this kind of streaming.
-	 */
+	c = (struct client *)tlsev_cb_data(t);
+	if (c != NULL && !c->backed_off &&
+	    tlsev_outbufsz(t) > mdrd_conf.max_queued_bytes) {
+		xlog(LOG_NOTICE, NULL, "%s: client %" PRIu64 " reached queued "
+		    "outgoing bytes limit (%" PRIu64 ")", __func__,
+		    tlsev_id(t), mdrd_conf.max_queued_bytes);
+
+		pv[0].type = MDR_U64;
+		pv[0].v.u64 = id;
+		if (pmdr_pack(&reply, mdr_msg_mdrd_bebackoff,
+		    pv, PMDRVECLEN(pv)) == MDR_FAIL) {
+			xlog(LOG_ERR, NULL,
+			    "%s: pmdr_pack/mdr_msg_mdrd_bebackoff", __func__);
+			return 1;
+		}
+
+		/*
+		 * On enqueue failure, leave backed_off unset so the next
+		 * message retries the backoff.
+		 */
+		if (enqueue_be_ctrl_msg(&reply) == -1)
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: enqueue_be_ctrl_msg", __func__);
+		else
+			c->backed_off = 1;
+	}
 
 	return 1;
 fail:
@@ -899,4 +937,49 @@ fail:
 	tlsev_shutdown(&listener);
 	shutdown_triggered = 1;
 	return 0;
+}
+
+/*
+ * A backed-off client's outgoing buffer fully drained; tell the
+ * backend it can send messages for this session again.
+ */
+void
+client_outbuf_drained_cb(struct tlsev *t, void *data)
+{
+	struct client   *c = (struct client *)data;
+	struct pmdr      reply;
+	char             reply_buf[32];
+	struct pmdr_vec  pv[1];
+
+	if (c == NULL || !c->backed_off)
+		return;
+
+	pmdr_init(&reply, reply_buf, sizeof(reply_buf), MDR_FNONE);
+	pv[0].type = MDR_U64;
+	pv[0].v.u64 = tlsev_id(t);
+	if (pmdr_pack(&reply, mdr_msg_mdrd_beresume,
+	    pv, PMDRVECLEN(pv)) == MDR_FAIL) {
+		xlog(LOG_ERR, NULL,
+		    "%s: pmdr_pack/mdr_msg_mdrd_beresume", __func__);
+		goto fail;
+	}
+
+	if (enqueue_be_ctrl_msg(&reply) == -1) {
+		xlog_strerror(LOG_ERR, errno,
+		    "%s: enqueue_be_ctrl_msg", __func__);
+		goto fail;
+	}
+
+	c->backed_off = 0;
+	xlog(LOG_DEBUG, NULL, "%s: resuming beouts for client %" PRIu64,
+	    __func__, tlsev_id(t));
+	return;
+fail:
+	/*
+	 * We could not tell the backend to resume this session, so it
+	 * would stay silent forever. Dispose of the client; the error
+	 * reply gives the drain a pending write to complete on.
+	 */
+	error_reply(t, MDR_ERR_FAIL, "failed");
+	tlsev_drain(t);
 }

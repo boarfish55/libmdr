@@ -845,6 +845,11 @@ run()
 		return 1;
 	}
 	tlsev_auto_rcv_lowat(&listener, mdrd_conf.use_rcv_lowat);
+	if (tlsev_set_outbuf_drained_cb(&listener,
+	    &client_outbuf_drained_cb) == -1) {
+		xlog_strerror(LOG_ERR, errno, "tlsev_set_outbuf_drained_cb");
+		return 1;
+	}
 
 	if (tlsev_add_fd_cb(&listener, &backend_reader)) {
 		xlog_strerror(LOG_ERR, errno, "tlsev_add_fd_cb");
@@ -1465,6 +1470,10 @@ main(int argc, char **argv)
 	    mdrd_conf.socket_timeout_max)
 		errx(1, "socket timeout min > max");
 
+	if (mdrd_conf.max_queued_bytes < mdrd_conf.max_payload_size * 2)
+		errx(1, "max_queued_bytes must be at least twice "
+		    "max_payload_size");
+
 	sigemptyset(&act.sa_mask);
 	act.sa_flags = 0;
 	act.sa_handler = handle_signals;
@@ -1473,6 +1482,12 @@ main(int argc, char **argv)
 	    sigaction(SIGTERM, &act, NULL) == -1) {
 		err(1, "sigaction");
 	}
+
+	sigemptyset(&act.sa_mask);
+	act.sa_flags = 0;
+	act.sa_handler = SIG_IGN;
+	if (sigaction(SIGPIPE, &act, NULL) == -1)
+		err(1, "sigaction");
 
 	if (!foreground) {
 		if (daemonize(program, mdrd_conf.pid_file,

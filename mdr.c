@@ -130,6 +130,24 @@ static struct mdr_def mdrd_besesserr = {
 	}
 };
 const struct mdr_spec *mdr_msg_mdrd_besesserr;
+static struct mdr_def mdrd_bebackoff = {
+	MDR_DCV_MDRD_BEBACKOFF,
+	"mdrd.bebackoff",
+	{
+		MDR_U64, /* id */
+		MDR_LAST
+	}
+};
+const struct mdr_spec *mdr_msg_mdrd_bebackoff;
+static struct mdr_def mdrd_beresume = {
+	MDR_DCV_MDRD_BERESUME,
+	"mdrd.beresume",
+	{
+		MDR_U64, /* id */
+		MDR_LAST
+	}
+};
+const struct mdr_spec *mdr_msg_mdrd_beresume;
 
 static int
 speccmp(struct mdr_spec *s1, struct mdr_spec *s2)
@@ -1461,7 +1479,11 @@ mdr_register_builtin_specs(void)
 	     mdr_register_spec(&mdrd_beout_empty)) == NULL ||
 	    (mdr_msg_mdrd_beclose = mdr_register_spec(&mdrd_beclose)) == NULL ||
 	    (mdr_msg_mdrd_besesserr =
-	     mdr_register_spec(&mdrd_besesserr)) == NULL)
+	     mdr_register_spec(&mdrd_besesserr)) == NULL ||
+	    (mdr_msg_mdrd_bebackoff =
+	     mdr_register_spec(&mdrd_bebackoff)) == NULL ||
+	    (mdr_msg_mdrd_beresume =
+	     mdr_register_spec(&mdrd_beresume)) == NULL)
 		return MDR_FAIL;
 
 	return 0;

@@ -9,14 +9,20 @@
 .Sh NAME
 .Nm tlsev_reply ,
 .Nm tlsev_drain ,
+.Nm tlsev_hold ,
+.Nm tlsev_held ,
 .Nm tlsev_outbufsz
-.Nd send bytes to a tlsev client and control the close-after-flush lifecycle
+.Nd send bytes to a tlsev client and control its flow and lifecycle
 .Sh SYNOPSIS
 .In mdr/tlsev.h
 .Ft int
 .Fn tlsev_reply "struct tlsev *t" "const unsigned char *buf" "int len"
 .Ft void
 .Fn tlsev_drain "struct tlsev *t"
+.Ft int
+.Fn tlsev_hold "struct tlsev *t" "int on"
+.Ft int
+.Fn tlsev_held "struct tlsev *t"
 .Ft size_t
 .Fn tlsev_outbufsz "struct tlsev *t"
 .Sh DESCRIPTION
@@ -64,6 +70,33 @@ by returning
 .Dv -1 ,
 which closes immediately and discards any pending output.
 .Pp
+.Fn tlsev_hold
+with
+.Fa on
+non-zero stops polling for reads on
+.Fa t
+so that the client's bytes accumulate in the kernel receive buffer,
+letting TCP back-pressure build up toward the peer; with
+.Fa on
+zero it re-enables reads, unless the listener is itself withholding
+them because output is still buffered for this client.
+It is meant as an application-level throttle for clients producing
+messages faster than they can be consumed.
+The hold is not instantaneous: bytes already decrypted when it is
+placed are still delivered to
+.Fa in_cb .
+Writes are unaffected, so
+.Fn tlsev_reply
+remains usable on a held client.
+A held client is still subject to the inactivity timeout configured
+with
+.Xr tlsev_set_socket_timeouts 3
+and will be closed if held longer than that window.
+.Pp
+.Fn tlsev_held
+returns the current hold state of
+.Fa t .
+.Pp
 .Fn tlsev_outbufsz
 returns the number of raw bytes currently queued for delivery to
 .Fa t ,
@@ -80,6 +113,23 @@ non-negative value) on success, or
 on failure with
 .Va errno
 set to indicate the error.
+.Pp
+.Fn tlsev_hold
+returns 0 on success, or
+.Dv -1
+if updating the polling state via
+.Xr kevent 2
+or
+.Xr epoll_ctl 2
+failed.
+After a failure the connection's polling no longer reflects its
+intended state; the caller should dispose of it, typically with
+.Fn tlsev_drain .
+.Pp
+.Fn tlsev_held
+returns non-zero if
+.Fa t
+is held, zero otherwise.
 .Pp
 .Fn tlsev_outbufsz
 returns the byte count described above.

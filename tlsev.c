@@ -407,9 +407,13 @@ again:
 			switch (r) {
 			case SSL_ERROR_WANT_READ:
 			case SSL_ERROR_WANT_WRITE:
-				// TODO: do we need to make sure writes are
-				// enabled here, or will BIO_pending do the
-				// trick elsewhere?
+				/*
+				 * SSL_read on a BIO_mem can't return
+				 * SSL_ERROR_WANT_WRITE. But leave the label
+				 * anyway for completeness. Even if that were
+				 * the case, we check for pending writes
+				 * in tlsev_ev_read() so that would be handled.
+				 */
 			case SSL_ERROR_ZERO_RETURN:
 				return 0;
 			default:
@@ -837,6 +841,9 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 				return -1;
 			}
 		}
+
+		if (l->outbuf_drained_cb != NULL)
+			l->outbuf_drained_cb(t, t->client_cb_data);
 	} else {
 		/*
 		 * If after coming out of writing back to the client we still
@@ -1032,6 +1039,25 @@ tlsev_auto_rcv_lowat(struct tlsev_listener *l, int on)
 	return 0;
 }
 
+int
+tlsev_set_outbuf_drained_cb(struct tlsev_listener *l,
+    void (*cb)(struct tlsev *, void *))
+{
+	if (l == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	l->outbuf_drained_cb = cb;
+	return 0;
+}
+
+void *
+tlsev_cb_data(struct tlsev *t)
+{
+	return t->client_cb_data;
+}
+
 void
 tlsev_del_fd_cb(struct tlsev_listener *l, size_t i)
 {
@@ -1223,6 +1249,21 @@ void
 tlsev_drain(struct tlsev *t)
 {
 	t->drain = 1;
+	/*
+	 * With no buffered output, no write event would ever fire to
+	 * complete the drain. Arm writes so the next loop iteration
+	 * picks it up and closes. Closing here directly is not an
+	 * option since callers may still hold references to t.
+	 */
+	if (tlsev_outbufsz(t) == 0 && tlsev_poll_writes(t, 1) == -1)
+		xlog_strerror(LOG_ERR, errno, "%s: fd %d will only close "
+		    "on timeout", __func__, t->fd);
+}
+
+int
+tlsev_held(struct tlsev *t)
+{
+	return t->held;
 }
 
 int

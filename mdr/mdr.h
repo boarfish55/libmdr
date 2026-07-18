@@ -443,11 +443,15 @@ extern const struct mdr_spec *mdr_msg_test;
 #define MDR_DCV_MDRD_BESESSERR   MDR_DCV(0x00000001, 0x0004, 0x0000)
                                  /* Backend tried to send a response but
                                     mdrd could not find an active session */
+#define MDR_DCV_MDRD_BEBACKOFF   MDR_DCV(0x00000001, 0x0005, 0x0000)
+#define MDR_DCV_MDRD_BERESUME    MDR_DCV(0x00000001, 0x0006, 0x0000)
 extern const struct mdr_spec *mdr_msg_mdrd_bein;
 extern const struct mdr_spec *mdr_msg_mdrd_beout;
 extern const struct mdr_spec *mdr_msg_mdrd_beout_empty;
 extern const struct mdr_spec *mdr_msg_mdrd_beclose;
 extern const struct mdr_spec *mdr_msg_mdrd_besesserr;
+extern const struct mdr_spec *mdr_msg_mdrd_bebackoff;
+extern const struct mdr_spec *mdr_msg_mdrd_beresume;
 
 __END_DECLS
 

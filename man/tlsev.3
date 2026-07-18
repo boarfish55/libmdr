@@ -83,8 +83,9 @@ callback used to release per-connection state at close time.
 Optionally tune the listener with
 .Xr tlsev_set_socket_timeouts 3 ,
 .Xr tlsev_set_max_conns_per_ip 3 ,
-or
 .Xr tlsev_auto_rcv_lowat 3 ,
+or
+.Xr tlsev_set_outbuf_drained_cb 3 ,
 and register any additional file descriptors that should share the
 event loop with
 .Xr tlsev_add_fd_cb 3 .
@@ -164,6 +165,14 @@ write
 and, on a short write to the socket, in an auxiliary retry buffer.
 Reads on that client are paused until the buffer drains, propagating
 TCP back-pressure to the peer rather than absorbing it on the server.
+.Pp
+The same machinery is exposed to the application:
+.Xr tlsev_hold 3
+suspends reads on a client as a deliberate throttle, and the callback
+registered with
+.Xr tlsev_set_outbuf_drained_cb 3
+reports when a client's write buffer empties, so an upstream producer
+that was told to back off can be told to resume.
 .Pp
 Per-IP fairness is enforced by
 .Xr tlsev_set_max_conns_per_ip 3 :

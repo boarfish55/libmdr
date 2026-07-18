@@ -178,6 +178,32 @@ mdrd_unpack_besesserr(struct umdr *m, uint64_t *id)
 }
 
 int
+mdrd_unpack_bebackoff(struct umdr *m, uint64_t *id)
+{
+	struct umdr_vec uv[1];
+
+	if (umdr_unpack(m, mdr_msg_mdrd_bebackoff, uv,
+	    UMDRVECLEN(uv)) == MDR_FAIL)
+		return MDR_FAIL;
+	*id = uv[0].v.u64;
+
+	return 0;
+}
+
+int
+mdrd_unpack_beresume(struct umdr *m, uint64_t *id)
+{
+	struct umdr_vec uv[1];
+
+	if (umdr_unpack(m, mdr_msg_mdrd_beresume, uv,
+	    UMDRVECLEN(uv)) == MDR_FAIL)
+		return MDR_FAIL;
+	*id = uv[0].v.u64;
+
+	return 0;
+}
+
+int
 mdrd_beout_error(const struct mdrd_besession *sess, uint32_t beout_flags,
     uint32_t errcode, const char *errdesc)
 {
@@ -262,6 +288,16 @@ elapsed_ms_since(struct timespec *ts)
 	return (elapsed.tv_sec * 1000) + (elapsed.tv_nsec / 1000000);
 }
 
+static void
+clear_session(struct mdrd_recvhdl *mrh, struct mdrd_besession *sess)
+{
+	if (sess != NULL) {
+		idxdllist_removek(&sessions, sess);
+		session_free(sess);
+		mrh->session = NULL;
+	}
+}
+
 ptrdiff_t
 mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 {
@@ -286,6 +322,8 @@ mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 	struct sockaddr_in    *peer4;
 	struct pollfd          pfd;
 	struct timespec        start;
+
+	int                    (*cb)(uint64_t);
 
 	if (!sessions_initialized) {
 		idxdllist_init(&sessions, &session_cmp);
@@ -388,10 +426,20 @@ again:
 
 	switch (umdr_dcv(&um)) {
 	case MDR_DCV_MDRD_BECLOSE:
+		cb = mrh->close_cb;
 		r = mdrd_unpack_beclose(&um, &id);
 		break;
 	case MDR_DCV_MDRD_BESESSERR:
+		cb = mrh->session_err_cb;
 		r = mdrd_unpack_besesserr(&um, &id);
+		break;
+	case MDR_DCV_MDRD_BEBACKOFF:
+		cb = mrh->backoff_cb;
+		r = mdrd_unpack_bebackoff(&um, &id);
+		break;
+	case MDR_DCV_MDRD_BERESUME:
+		cb = mrh->resume_cb;
+		r = mdrd_unpack_beresume(&um, &id);
 		break;
 	case MDR_DCV_MDRD_BEIN:
 		r = umdr_unpack(&um, mdr_msg_mdrd_bein,
@@ -432,16 +480,25 @@ again:
 	needle.id = id;
 	sess = idxdllist_lookup(&sessions, &needle);
 
-	if (umdr_dcv(&um) == MDR_DCV_MDRD_BECLOSE ||
-	    umdr_dcv(&um) == MDR_DCV_MDRD_BESESSERR) {
-		if (sess != NULL) {
-			idxdllist_removek(&sessions, sess);
-			session_free(sess);
-			mrh->session = NULL;
-		}
-		/*
-		 * No response is expected on BECLOSE/BESESSERR.
-		 */
+	switch (umdr_dcv(&um)) {
+	case MDR_DCV_MDRD_BECLOSE:
+	case MDR_DCV_MDRD_BESESSERR:
+		if (cb != NULL)
+			cb(id);
+		clear_session(mrh, sess);
+		goto again;
+	case MDR_DCV_MDRD_BEBACKOFF:
+	case MDR_DCV_MDRD_BERESUME:
+		// TODO: counter
+		if (cb == NULL)
+			xlog(LOG_NOTICE, NULL, "%s: received %s message "
+			    "for client id %" PRIu64 ", but no callback set",
+			    __func__,
+			    (umdr_dcv(&um) == MDR_DCV_MDRD_BEBACKOFF)
+			    ? "backoff"
+			    : "resume", id);
+		else if (cb(id) == -1)
+			clear_session(mrh, sess);
 		goto again;
 	}
 

@@ -26,6 +26,10 @@ struct mdrd_recvhdl
 	 */
 	void                  *buf;
 	size_t                 bufsz;
+	int                    (*close_cb)(uint64_t);
+	int                    (*session_err_cb)(uint64_t);
+	int                    (*backoff_cb)(uint64_t);
+	int                    (*resume_cb)(uint64_t);
 
 	/*
 	 * We need the umdr_vec here so the message doesn't
@@ -122,6 +126,8 @@ int mdrd_unpack_beclose(struct umdr *, uint64_t *);
 int mdrd_unpack_bein(struct umdr *, uint64_t *, int *, struct sockaddr *,
         socklen_t *, struct umdr *, X509 **);
 int mdrd_unpack_besesserr(struct umdr *, uint64_t *);
+int mdrd_unpack_bebackoff(struct umdr *, uint64_t *);
+int mdrd_unpack_beresume(struct umdr *, uint64_t *);
 int mdrd_beout_error(const struct mdrd_besession *, uint32_t, uint32_t,
         const char *);
 int mdrd_beout_ok(const struct mdrd_besession *, uint32_t);
