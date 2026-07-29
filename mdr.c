@@ -149,6 +149,45 @@ static struct mdr_def mdrd_beresume = {
 };
 const struct mdr_spec *mdr_msg_mdrd_beresume;
 
+static struct mdr_def fileserve_get = {
+	MDR_DCV_FILESERVE_GET,
+	"fileserve.get",
+	{
+		MDR_S,   /* path */
+		MDR_LAST
+	}
+};
+const struct mdr_spec *mdr_msg_fileserve_get;
+static struct mdr_def fileserve_get_ok = {
+	MDR_DCV_FILESERVE_GET_OK,
+	"fileserve.get_ok",
+	{
+		MDR_U64, /* size */
+		MDR_LAST
+	}
+};
+const struct mdr_spec *mdr_msg_fileserve_get_ok;
+static struct mdr_def fileserve_put = {
+	MDR_DCV_FILESERVE_PUT,
+	"fileserve.put",
+	{
+		MDR_S,   /* path */
+		MDR_U64, /* size */
+		MDR_U8,  /* flags */
+		MDR_LAST
+	}
+};
+const struct mdr_spec *mdr_msg_fileserve_put;
+static struct mdr_def fileserve_bytes = {
+	MDR_DCV_FILESERVE_BYTES,
+	"fileserve.bytes",
+	{
+		MDR_B,   /* bytes */
+		MDR_LAST
+	}
+};
+const struct mdr_spec *mdr_msg_fileserve_bytes;
+
 static int
 speccmp(struct mdr_spec *s1, struct mdr_spec *s2)
 {
@@ -1483,7 +1522,15 @@ mdr_register_builtin_specs(void)
 	    (mdr_msg_mdrd_bebackoff =
 	     mdr_register_spec(&mdrd_bebackoff)) == NULL ||
 	    (mdr_msg_mdrd_beresume =
-	     mdr_register_spec(&mdrd_beresume)) == NULL)
+	     mdr_register_spec(&mdrd_beresume)) == NULL ||
+	    (mdr_msg_fileserve_get =
+	     mdr_register_spec(&fileserve_get)) == NULL ||
+	    (mdr_msg_fileserve_get_ok =
+	     mdr_register_spec(&fileserve_get_ok)) == NULL ||
+	    (mdr_msg_fileserve_put =
+	     mdr_register_spec(&fileserve_put)) == NULL ||
+	    (mdr_msg_fileserve_bytes =
+	     mdr_register_spec(&fileserve_bytes)) == NULL)
 		return MDR_FAIL;
 
 	return 0;

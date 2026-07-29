@@ -444,7 +444,10 @@ extern const struct mdr_spec *mdr_msg_test;
                                  /* Backend tried to send a response but
                                     mdrd could not find an active session */
 #define MDR_DCV_MDRD_BEBACKOFF   MDR_DCV(0x00000001, 0x0005, 0x0000)
+                                 /* mdrd wants the backend to pause sending */
 #define MDR_DCV_MDRD_BERESUME    MDR_DCV(0x00000001, 0x0006, 0x0000)
+                                 /* mdrd tells the backend it can resume
+                                    sending */
 extern const struct mdr_spec *mdr_msg_mdrd_bein;
 extern const struct mdr_spec *mdr_msg_mdrd_beout;
 extern const struct mdr_spec *mdr_msg_mdrd_beout_empty;
@@ -452,6 +455,17 @@ extern const struct mdr_spec *mdr_msg_mdrd_beclose;
 extern const struct mdr_spec *mdr_msg_mdrd_besesserr;
 extern const struct mdr_spec *mdr_msg_mdrd_bebackoff;
 extern const struct mdr_spec *mdr_msg_mdrd_beresume;
+
+#define MDR_DOMAIN_FILESERVE     MDR_DCV(0x00000002, 0, 0)
+#define MDR_DCV_FILESERVE_GET    MDR_DCV(0x00000002, 0x0001, 0x0000)
+#define MDR_DCV_FILESERVE_GET_OK MDR_DCV(0x00000002, 0x0002, 0x0000)
+#define MDR_DCV_FILESERVE_PUT    MDR_DCV(0x00000002, 0x0003, 0x0000)
+#define MDR_DCV_FILESERVE_BYTES  MDR_DCV(0x00000002, 0x0004, 0x0000)
+extern const struct mdr_spec *mdr_msg_fileserve_get;
+extern const struct mdr_spec *mdr_msg_fileserve_get_ok;
+extern const struct mdr_spec *mdr_msg_fileserve_put;
+extern const struct mdr_spec *mdr_msg_fileserve_bytes;
+#define MDR_FILESERVE_PUT_OVERWRITE 0x01
 
 __END_DECLS
 
