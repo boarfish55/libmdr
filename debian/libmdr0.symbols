@@ -10,6 +10,24 @@ libmdr.so.0 libmdr0 #MINVER#
  close_x@Base 0.7.0
  daemonize@Base 0.7.0
  drop_privileges@Base 0.7.0
+ idxdllist_first@Base 0.10.0
+ idxdllist_init@Base 0.10.0
+ idxdllist_insert_head@Base 0.10.0
+ idxdllist_insert_tail@Base 0.10.0
+ idxdllist_last@Base 0.10.0
+ idxdllist_lookup@Base 0.10.0
+ idxdllist_move_head@Base 0.10.0
+ idxdllist_move_tail@Base 0.10.0
+ idxdllist_removek@Base 0.10.0
+ idxdllist_tree_RB_FIND@Base 0.10.0
+ idxdllist_tree_RB_INSERT@Base 0.10.0
+ idxdllist_tree_RB_INSERT_COLOR@Base 0.10.0
+ idxdllist_tree_RB_MINMAX@Base 0.10.0
+ idxdllist_tree_RB_NEXT@Base 0.10.0
+ idxdllist_tree_RB_NFIND@Base 0.10.0
+ idxdllist_tree_RB_PREV@Base 0.10.0
+ idxdllist_tree_RB_REMOVE@Base 0.10.0
+ idxdllist_tree_RB_REMOVE_COLOR@Base 0.10.0
  idxheap_free@Base 0.7.0
  idxheap_init@Base 0.7.0
  idxheap_insert@Base 0.7.0
@@ -26,10 +44,16 @@ libmdr.so.0 libmdr0 #MINVER#
  mdr_hdr_size@Base 0.7.0
  mdr_mkdcv@Base 0.7.0
  mdr_msg_error@Base 0.7.0
+ mdr_msg_fileserve_bytes@Base 0.10.0
+ mdr_msg_fileserve_get@Base 0.10.0
+ mdr_msg_fileserve_get_ok@Base 0.10.0
+ mdr_msg_fileserve_put@Base 0.10.0
+ mdr_msg_mdrd_bebackoff@Base 0.10.0
  mdr_msg_mdrd_beclose@Base 0.7.0
  mdr_msg_mdrd_bein@Base 0.7.0
  mdr_msg_mdrd_beout@Base 0.7.0
  mdr_msg_mdrd_beout_empty@Base 0.7.0
+ mdr_msg_mdrd_beresume@Base 0.10.0
  mdr_msg_mdrd_besesserr@Base 0.7.0
  mdr_msg_null@Base 0.7.0
  mdr_msg_ok@Base 0.7.0
@@ -45,11 +69,13 @@ libmdr.so.0 libmdr0 #MINVER#
  mdrd_beout_error@Base 0.7.0
  mdrd_beout_ok@Base 0.7.0
  mdrd_besession_set_data@Base 0.7.0
- mdrd_purge_sessions@Base 0.7.0
+ mdrd_purge_all_sessions@Base 0.10.0
  mdrd_purge_sessions_cb@Base 0.8.0
  mdrd_recv@Base 0.7.0
+ mdrd_unpack_bebackoff@Base 0.10.0
  mdrd_unpack_beclose@Base 0.7.0
  mdrd_unpack_bein@Base 0.7.0
+ mdrd_unpack_beresume@Base 0.10.0
  mdrd_unpack_besesserr@Base 0.7.0
  module_dbg_map@Base 0.7.0
  pmdr_acct_id@Base 0.7.0
@@ -82,6 +108,7 @@ libmdr.so.0 libmdr0 #MINVER#
  strarray_alloc@Base 0.7.0
  tlsev_add_fd_cb@Base 0.7.0
  tlsev_auto_rcv_lowat@Base 0.7.0
+ tlsev_cb_data@Base 0.10.0
  tlsev_del_fd_cb@Base 0.7.0
  tlsev_destroy@Base 0.7.0
  tlsev_drain@Base 0.7.0
@@ -89,6 +116,8 @@ libmdr.so.0 libmdr0 #MINVER#
  tlsev_fd@Base 0.7.0
  tlsev_get@Base 0.7.0
  tlsev_get_by_ctx@Base 0.7.0
+ tlsev_held@Base 0.10.0
+ tlsev_hold@Base 0.10.0
  tlsev_id@Base 0.7.0
  tlsev_init@Base 0.7.0
  tlsev_outbufsz@Base 0.7.0
@@ -97,6 +126,7 @@ libmdr.so.0 libmdr0 #MINVER#
  tlsev_reply@Base 0.7.0
  tlsev_run@Base 0.7.0
  tlsev_set_max_conns_per_ip@Base 0.7.0
+ tlsev_set_outbuf_drained_cb@Base 0.10.0
  tlsev_set_socket_timeouts@Base 0.7.0
  tlsev_shutdown@Base 0.7.0
  umdr_acct_id@Base 0.7.0
