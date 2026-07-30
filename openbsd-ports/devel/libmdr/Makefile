@@ -24,6 +24,8 @@ do-install:
 	${INSTALL_PROGRAM_DIR} ${PREFIX}/libexec/libmdr/
 	${INSTALL_PROGRAM} ${WRKBUILD}/mdrd_backend_echo \
 		${PREFIX}/libexec/libmdr/
+	${INSTALL_PROGRAM} ${WRKBUILD}/mdrd_backend_fileserve \
+		${PREFIX}/libexec/libmdr/
 
 	${INSTALL_DATA} ${WRKBUILD}/libmdr.so.${VERSION} \
 		${PREFIX}/lib/libmdr.so.${LIBmdr_VERSION}
@@ -39,6 +41,8 @@ do-install:
 	${INSTALL_DATA} ${WRKBUILD}/README.md ${PREFIX}/share/doc/libmdr/
 	${INSTALL_DATA} ${WRKBUILD}/LICENSE ${PREFIX}/share/doc/libmdr/
 	${INSTALL_DATA} ${WRKBUILD}/mdrd.conf.sample ${PREFIX}/share/doc/libmdr/
+	${INSTALL_DATA} ${WRKBUILD}/mdrd_backend_echo.c ${PREFIX}/share/doc/libmdr/
+	${INSTALL_DATA} ${WRKBUILD}/mdrd_backend_fileserve.c ${PREFIX}/share/doc/libmdr/
 
 	${INSTALL_DATA_DIR} ${PREFIX}/man/man3
 	${INSTALL_DATA} ${WRKBUILD}/man/*.3 ${PREFIX}/man/man3/
