@@ -2480,24 +2480,47 @@ mdr_buf_from_fd(int fd, void *buf, size_t sz)
 {
 	ptrdiff_t r;
 	size_t    offset = 0;
-
-	while ((r = mdr_fill(buf, sz, &offset, &mdr_fill_read, &fd)) <= 0) {
-		if (r == -1 && errno != EINTR)
-			return -1;
-		if (r == 0)
-			return 0;
+again:
+	r = mdr_fill(buf, sz, &offset, &mdr_fill_read, &fd);
+	if (r == -1) {
+		if (errno == EINTR || errno == EAGAIN)
+			goto again;
+		return -1;
 	}
+	if (r == 0)
+		return 0;
+
 	return r;
 }
 
 static ssize_t
 mdr_fill_read_BIO(void *buf, size_t sz, void *args)
 {
+	int  r;
+	BIO *b = args;
+
 	if (args == NULL) {
 		errno = EINVAL;
 		return -1;
 	}
-	return BIO_read((BIO *)args, buf, sz);
+again:
+	errno = 0;
+	r = BIO_read(b, buf, sz);
+	if (r > 0)
+		return r;
+
+	/*
+	 * On SSL BIOs, EINTR will not set the retry flag so BIO_should_retry
+	 * won't catch it. So we handle it ourselves.
+	 */
+	if (errno == EINTR)
+		goto again;
+
+	if (BIO_should_retry(b))
+		goto again;
+	if (r == 0)
+		return 0;
+	return -1;
 }
 
 /*
@@ -2508,9 +2531,15 @@ mdr_buf_from_BIO(BIO *b, void *buf, size_t sz)
 {
 	ptrdiff_t r;
 	size_t    offset = 0;
-
-	while ((r = mdr_fill(buf, sz, &offset, &mdr_fill_read_BIO, b)) < 1)
+again:
+	r = mdr_fill(buf, sz, &offset, &mdr_fill_read_BIO, b);
+	if (r == -1) {
+		if (errno == EAGAIN)
+			goto again;
 		return -1;
+	}
+	if (r == 0)
+		return 0;
 
 	return r;
 }

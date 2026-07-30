@@ -329,6 +329,11 @@ size_t         mdr_hdr_size(uint32_t);
 uint64_t       mdr_mkdcv(uint32_t, uint16_t, uint16_t);
 ptrdiff_t      mdr_fill(void *, size_t, size_t *,
                    ssize_t(*)(void *, size_t, void *), void *);
+
+/*
+ * mdr_buf_from_* _must_ be called on a blocking fd or BIO or else it could
+ * spin indefinitely.
+ */
 ptrdiff_t      mdr_buf_from_fd(int, void *, size_t);
 ptrdiff_t      mdr_buf_from_BIO(BIO *, void *, size_t);
 
