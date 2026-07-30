@@ -103,6 +103,28 @@ see the sample configuration for guidance.
 Per-prefork cap on concurrent TLS sessions.
 .It Sy max_conn_per_ip
 Per-prefork cap on concurrent connections from a single peer address.
+.It Sy max_queued_bytes
+Per-client cap, in bytes, applied separately to each direction of
+buffering.
+Inbound, when the decrypted messages queued for dispatch to the
+back-end exceed the cap, reads from the client are suspended so that
+TCP back-pressure builds toward the peer; they resume once the queue
+drains below half the cap.
+Outbound, when the bytes buffered for a slow-reading client exceed the
+cap, the back-end is asked to stop responding for that session and
+notified again once the buffer drains; see
+.Xr mdrd_recv 3 .
+Honoring the outbound cap is cooperative:
+.Nm mdrd
+does not enforce it, so a back-end that keeps responding past the
+request will grow this buffer past the cap.
+Must be at least twice
+.Sy max_payload_size .
+Assuming back-ends honor the outbound request, worst-case buffer memory
+for client traffic in a prefork process is roughly
+.Sy max_clients
+\(mu 2 \(mu
+.Sy max_queued_bytes .
 .It Sy socket_timeout_min Ns , Sy socket_timeout_max
 Bounds in seconds on the per-connection idle timeout.
 The effective timeout scales linearly between these two values as the

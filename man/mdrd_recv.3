@@ -12,7 +12,7 @@
 .Nm mdrd_beout_ok ,
 .Nm mdrd_beout_error ,
 .Nm mdrd_besession_set_data ,
-.Nm mdrd_purge_sessions ,
+.Nm mdrd_purge_all_sessions ,
 .Nm mdrd_purge_sessions_cb
 .Nd backend-side API for an mdrd-spawned service
 .Sh SYNOPSIS
@@ -37,7 +37,11 @@
 .Fa "void (*free_data)(void *)"
 .Fc
 .Ft int
-.Fn mdrd_purge_sessions "struct mdrd_recvhdl *mrh" "time_t age_seconds"
+.Fo mdrd_purge_all_sessions
+.Fa "struct mdrd_recvhdl *mrh"
+.Fa "void (*cb)(struct mdrd_besession *, void *)"
+.Fa "void *cbargs"
+.Fc
 .Ft int
 .Fo mdrd_purge_sessions_cb
 .Fa "struct mdrd_recvhdl *mrh"
@@ -63,9 +67,8 @@ Sessions persist across requests from the same client and are torn down
 when mdrd reports the client has closed, when the back-end explicitly
 flags
 .Dv MDRD_BEOUT_FCLOSE
-on a response, or when
-.Fn mdrd_purge_sessions
-reaps them by age.
+on a response, or when the back-end frees them with
+.Fn mdrd_purge_all_sessions .
 .Pp
 .Fn mdrd_recv
 reads one message from mdrd into
@@ -79,9 +82,8 @@ On success, populates
 with the decoded client message (if any) and
 .Fa mrh\->session
 with the session it belongs to.
-The function transparently handles the protocol's three message
-kinds:
-.Bl -tag -width "MDR_DCV_MDRD_BEIN"
+The function transparently handles the protocol's message kinds:
+.Bl -tag -width "MDR_DCV_MDRD_BEBACKOFF"
 .It Dv MDR_DCV_MDRD_BEIN
 A request from a client.
 A new session is created on first contact;
@@ -89,9 +91,37 @@ A new session is created on first contact;
 is set to 1 the first time the back-end sees a given session.
 .Fa mrh\->msg
 points at the client's application-level message.
+The client's message is forwarded intact, so any
+.Sy stream_id
+the client set travels with it and can be read from
+.Fa mrh\->msg
+with
+.Xr umdr_stream_id 3 .
+mdrd itself is agnostic to it: it neither inspects nor acts on the
+.Sy stream_id ,
+and back-pressure is always applied to the whole session
+.Pq see Dv MDR_DCV_MDRD_BEBACKOFF ,
+never to an individual stream.
+A back-end that wants to run several client operations concurrently
+over one session is therefore responsible for demultiplexing them by
+.Sy stream_id
+and for echoing it onto each reply with
+.Xr pmdr_set_stream_id 3
+so the client can correlate responses.
 .It Dv MDR_DCV_MDRD_BECLOSE
 mdrd reports the client has closed.
-The corresponding session is freed automatically before
+If
+.Fa mrh\->close_cb
+is not
+.Dv NULL ,
+it is first invoked with a pointer to the
+.Vt struct mdrd_besession
+being closed
+.Pq or Dv NULL if mdrd no longer tracks the session ,
+giving the back-end a chance to discard per-session state of its own;
+its return value is ignored.
+The pointer must not be retained past the call: the corresponding
+session is freed automatically before
 .Fn mdrd_recv
 returns; the back-end need not respond.
 The function loops internally and continues reading until a
@@ -101,8 +131,39 @@ arrives or the timeout expires.
 mdrd reports it could not deliver a previous back-end response
 .Pq client gone, fd mismatched, etc. .
 Treated identically to
-.Dv MDR_DCV_MDRD_BECLOSE :
+.Dv MDR_DCV_MDRD_BECLOSE ,
+except that the callback slot is
+.Fa mrh\->session_err_cb :
 the session is freed and the loop continues.
+.It Dv MDR_DCV_MDRD_BEBACKOFF
+mdrd reports that a client's outgoing buffer has exceeded its limit and
+that the back-end should stop sending responses for this session until
+a matching
+.Dv MDR_DCV_MDRD_BERESUME
+arrives.
+If
+.Fa mrh\->backoff_cb
+is not
+.Dv NULL ,
+it is invoked with a pointer to the
+.Vt struct mdrd_besession
+.Pq or Dv NULL if mdrd no longer tracks the session ;
+a return of \-1 causes the session to be freed as for
+.Dv MDR_DCV_MDRD_BECLOSE .
+Unlike the close callbacks, the session is not freed on a return of 0,
+so the back-end may keep the pointer to resume the transfer later.
+If no callback is set, the message is logged and otherwise ignored.
+The loop continues reading in all cases.
+Honoring the backoff is cooperative: mdrd does not enforce it, and a
+back-end that keeps responding simply keeps growing mdrd's buffer for
+that client.
+.It Dv MDR_DCV_MDRD_BERESUME
+mdrd reports that the client's outgoing buffer has drained and
+responses for this session may flow again.
+Dispatched through
+.Fa mrh\->resume_cb
+under the same conventions as
+.Fa mrh\->backoff_cb .
 .El
 .Pp
 If the previous response flagged
@@ -153,22 +214,54 @@ invoked when the session is freed.
 This is the canonical place for back-ends to keep per-connection state
 (authenticated identity, prepared statement handles, etc.).
 .Pp
-.Fn mdrd_purge_sessions
-walks the session table and frees any session that has been idle for at
-least
-.Fa age_seconds .
-The session bound to
-.Fa mrh\->session
-.Pq if any
-is preserved.
-.Fn mdrd_purge_sessions_cb
-behaves identically but invokes
+.Fn mdrd_purge_all_sessions
+frees every session in the table.
+Each session is passed to
 .Fa cb
-on each session immediately before it is freed, with
-.Fa cbargs
-forwarded unchanged; useful for logging or for finalising any
-out-of-band state the back-end keeps separately from
-.Fa data .
+.Pq with Fa cbargs No forwarded unchanged
+immediately before it is freed, which is useful for logging or for
+finalising out-of-band state the back-end keeps separately from
+.Fa data ;
+pass
+.Dv NULL
+for
+.Fa cb
+when no such hook is needed.
+If
+.Fa mrh
+is non-NULL and
+.Fa mrh\->session
+is among the freed sessions, it is cleared so the handle stays safe to
+reuse.
+Pass
+.Dv NULL
+for
+.Fa mrh
+when no live recvhdl references these sessions, such as at shutdown.
+.Pp
+.Fn mdrd_purge_all_sessions
+frees sessions unconditionally, including those whose clients are still
+connected.
+Because mdrd transmits a client's certificate to the back-end only on
+the first message of a connection, a session freed while its client
+remains connected is rebuilt without its certificate on that client's
+next message.
+Back-ends that key on the client certificate should therefore only call
+this at teardown, or for clients they know to be gone.
+.Pp
+.Fn mdrd_purge_sessions_cb
+is deprecated and retained only for source compatibility.
+It forwards to
+.Fn mdrd_purge_all_sessions ,
+ignoring
+.Fa age_seconds :
+it frees every session rather than only those idle for at least
+.Fa age_seconds ,
+and no longer preserves
+.Fa mrh\->session .
+New code should call
+.Fn mdrd_purge_all_sessions
+directly.
 .Sh RETURN VALUES
 .Fn mdrd_recv
 returns:
@@ -205,7 +298,7 @@ or
 .Xr pmdr_pack 3
 .Pc .
 .Pp
-.Fn mdrd_purge_sessions
+.Fn mdrd_purge_all_sessions
 and
 .Fn mdrd_purge_sessions_cb
 return the number of sessions freed.
@@ -220,13 +313,13 @@ ptrdiff_t n;
 
 for (;;) {
 	n = mdrd_recv(&mrh, 1000);
-	if (n == 0)
-		exit(0);                /* parent closed */
+	if (n == 0) {                   /* parent closed */
+		mdrd_purge_all_sessions(&mrh, NULL, NULL);
+		exit(0);
+	}
 	if (n == MDR_FAIL) {
-		if (errno == ETIMEDOUT) {
-			mdrd_purge_sessions(&mrh, 300);
-			continue;
-		}
+		if (errno == ETIMEDOUT)
+			continue;       /* idle; do periodic work here */
 		err(1, "mdrd_recv");
 	}
 	/* echo the client's payload back */
@@ -234,8 +327,8 @@ for (;;) {
 }
 .Ed
 .Sh SEE ALSO
-.Xr mdrd 8 ,
-.Xr mdr 3
+.Xr mdr 3 ,
+.Xr mdrd 8
 .Sh HISTORY
 The
 .Nm mdrd

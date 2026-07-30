@@ -12,7 +12,8 @@
 #include <openssl/bio.h>
 #include <openssl/x509.h>
 #include <netdb.h>
-#include <mdr/idxheap.h>
+#include <signal.h>
+#include <mdr/idxdllist.h>
 #include <mdr/xlog.h>
 
 #define TLSEV_IO_SIZE     65536      /* Must be no larger than INT_MAX,
@@ -72,7 +73,7 @@ struct tlsev_listener {
 	int                     socket_timeout_max;
 	int                     tlsev_data_idx;
 	uint64_t                next_id;
-	struct idxheap          tlsev_store;
+	struct idxdllist        tlsev_store;
 	struct tlsev_peer_tree  peer_tree;
 	struct timespec         last_purge;
 	volatile sig_atomic_t   shutdown_triggered;
@@ -103,6 +104,14 @@ struct tlsev_listener {
 	int  (*client_msg_in_cb)(struct tlsev *, const char *, size_t, void **);
 	void (*client_cb_data_free)(struct tlsev *, void *);
 
+	/*
+	 * Invoked from the event loop whenever a client's outgoing
+	 * buffer transitions to empty, with the client's cb data as
+	 * second argument. Not called when the client is draining,
+	 * since it is about to be closed.
+	 */
+	void (*outbuf_drained_cb)(struct tlsev *, void *);
+
 	struct tlsev_fd_cb    *fd_callbacks;
 	size_t                 fd_callbacks_sz;
 	size_t                 fd_callbacks_used;
@@ -113,10 +122,14 @@ struct tlsev {
 	uint64_t               id;
 	int                    fd;
 	int                    reads_paused;
+	int                    held;
 	int                    rcvlowat;
 	int                    tlswant;
 	int                    drain;
 	struct timespec        last_used_at;
+
+	int                    poll_reads;
+	int                    poll_writes;
 
 	SSL                   *ssl;
 	BIO                   *r;
@@ -151,6 +164,8 @@ int                  tlsev_set_socket_timeouts(struct tlsev_listener *,
 int                  tlsev_set_max_conns_per_ip(struct tlsev_listener *,
                          uint16_t);
 int                  tlsev_auto_rcv_lowat(struct tlsev_listener *, int);
+int                  tlsev_set_outbuf_drained_cb(struct tlsev_listener *,
+                         void (*)(struct tlsev *, void *));
 int                  tlsev_add_fd_cb(struct tlsev_listener *,
                          struct tlsev_fd_cb *);
 void                 tlsev_del_fd_cb(struct tlsev_listener *, size_t);
@@ -162,9 +177,12 @@ X509                *tlsev_peer_cert(struct tlsev *);
 struct sockaddr_in6 *tlsev_peer(struct tlsev *);
 int                  tlsev_reply(struct tlsev *, const unsigned char *, int);
 void                 tlsev_drain(struct tlsev *);
+int                  tlsev_hold(struct tlsev *, int);
+int                  tlsev_held(struct tlsev *);
 size_t               tlsev_outbufsz(struct tlsev *);
 uint64_t             tlsev_id(struct tlsev *);
 int                  tlsev_fd(struct tlsev *);
+void                *tlsev_cb_data(struct tlsev *);
 struct tlsev *       tlsev_get(struct tlsev_listener *, int);
 struct tlsev *       tlsev_get_by_ctx(X509_STORE_CTX *);
 void                 tlsev_dump_counters(struct tlsev_listener *,

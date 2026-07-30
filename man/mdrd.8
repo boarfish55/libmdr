@@ -59,10 +59,82 @@ in the configuration.
 .It Cm stat
 Connect to
 .Sy counters_sock
-and print accumulated per-worker counters.
-The set of counters is described in
-.Xr tlsev_dump_counters 3 .
+and print accumulated counters, one block per
+.Sy prefork
+worker followed by a
+.Sy global
+block that sums them.
+The counters are described in
+.Sx COUNTERS
+below.
 .El
+.Sh COUNTERS
+The
+.Cm stat
+subcommand reports the following
+.Nm
+level counters for each worker, and again summed in the
+.Sy global
+block.
+All are deltas accumulated since the previous
+.Cm stat ,
+except
+.Va restarts ,
+which is a running total kept by the parent and appears only in the
+.Sy global
+block.
+.Bl -tag -width "backend_backoffs"
+.It Va messages_in
+Complete application messages assembled from clients, counted on full
+receipt and before the domain check, so a message counted here may still
+be rejected
+.Pq see Va messages_in_rejected .
+.It Va messages_in_rejected
+Client messages refused before forwarding because their
+.Xr mdr 3
+domain is not in the configured
+.Sy allowed_mdr_domains
+set.
+.It Va messages_out
+Back-end responses delivered to clients.
+.It Va client_holds
+Times a client's reads were paused because its queued not-yet-forwarded
+bytes exceeded
+.Sy max_queued_bytes ,
+applying back-pressure to the client's incoming direction.
+.It Va client_unholds
+Times such a hold was released after the queue drained back below half
+of
+.Sy max_queued_bytes .
+.It Va backend_backoffs
+Times the back-end was told to stop sending for a client
+.Pq an Sy MDR_DCV_MDRD_BEBACKOFF No message
+because that client's outgoing buffer exceeded
+.Sy max_queued_bytes .
+.It Va backend_resumes
+Times the back-end was told it could resume
+.Pq an Sy MDR_DCV_MDRD_BERESUME No message
+after that outgoing buffer drained.
+.It Va restarts
+Global only: number of times the parent respawned a worker that exited.
+.El
+.Pp
+Each block additionally carries the per-listener
+.Xr tlsev 3
+counters, which are described in
+.Xr tlsev_dump_counters 3 .
+.Pp
+A sustained rise in
+.Va client_holds
+or
+.Va backend_backoffs
+alongside the
+.Xr tlsev 3
+.Va session_timeouts
+counter indicates clients being throttled and then reaped under
+back-pressure: the back-end is not keeping up.
+The intended response is to optimize or parallelize the back-end, not
+to raise the caps.
 .Sh SIGNALS
 .Bl -tag -width "SIGTERM"
 .It Dv SIGTERM , Dv SIGINT

@@ -1,6 +1,6 @@
 CC = cc
-EXTRA_CFLAGS =
-VERSION = 0.9.3
+EXTRA_CFLAGS ?=
+VERSION = 0.10.0
 VERSION_MAJOR = $(shell echo ${VERSION} | cut -d. -f 1)
 DEPDIR = .deps
 
@@ -30,16 +30,22 @@ INCLUDEDIR = $(PREFIX)/include
 MANDIR = $(PREFIX)/share/man
 DOCDIR ?= $(PREFIX)/share/doc/libmdr
 
-MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o util.pic.o \
-	      xlog.pic.o
-MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o util.o xlog.o
-MDRD_OBJS = mdrd.o idxheap.o flatconf.o mdr.o mdr_mdrd.o tlsev.o util.o xlog.o
+MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o \
+	      idxdllist.pic.o util.pic.o xlog.pic.o
+MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o idxdllist.o util.o xlog.o
+MDRD_OBJS = mdrd.o idxheap.o idxdllist.o flatconf.o mdr.o mdr_mdrd.o \
+	    mdrd_client.o tlsev.o util.o xlog.o
 MDRC_OBJS = mdrc.o mdr.o
-BE_ECHO_OBJS = mdrd_backend_echo.o mdr.o mdr_mdrd.o xlog.o util.o
+MDRFSERVE_OBJS = mdrfserve.o mdr.o
+BE_ECHO_OBJS = mdrd_backend_echo.o mdr.o mdr_mdrd.o xlog.o util.o idxdllist.o
+BE_FILESERVE_OBJS = mdrd_backend_fileserve.o mdr.o mdr_mdrd.o xlog.o util.o \
+		    idxdllist.o
 MDR_TESTS_OBJS = mdr_tests.o mdr.o util.o xlog.o
 XLOG_TESTS_OBJS = xlog_tests.o xlog.o
 
-all: mdrc mdr_tests xlog_tests flatconf_tests mdrd mdrd_backend_echo libmdr.a \
+all: mdrc mdrfserve mdr_tests xlog_tests flatconf_tests mdrd mdrd_backend_echo \
+	mdrd_backend_fileserve \
+	libmdr.a \
 	libflatconf.a \
 	libmdr.so libmdr.so.${VERSION} libmdr.so.${VERSION_MAJOR} \
 	libflatconf.so libflatconf.so.${VERSION} libflatconf.so.${VERSION_MAJOR}
@@ -96,11 +102,17 @@ xlog_tests: ${XLOG_TESTS_OBJS}
 mdrc: ${MDRC_OBJS}
 	${CC} ${CFLAGS} ${MDRC_OBJS} ${LDFLAGS} ${LIBS} -o $@
 
+mdrfserve: ${MDRFSERVE_OBJS}
+	${CC} ${CFLAGS} ${MDRFSERVE_OBJS} ${LDFLAGS} ${LIBS} -o $@
+
 mdrd: ${MDRD_OBJS}
 	${CC} ${CFLAGS} ${MDRD_OBJS} ${LDFLAGS} ${LIBS} -o $@
 
 mdrd_backend_echo: ${BE_ECHO_OBJS}
 	${CC} ${CFLAGS} ${BE_ECHO_OBJS} ${LDFLAGS} ${LIBS} -o $@
+
+mdrd_backend_fileserve: ${BE_FILESERVE_OBJS}
+	${CC} ${CFLAGS} ${BE_FILESERVE_OBJS} ${LDFLAGS} ${LIBS} -o $@
 
 tests: mdr_tests
 	test -x /usr/bin/valgrind \
@@ -121,6 +133,7 @@ install: all
 
 	install -m 0755 mdrd ${DESTDIR}${SBINDIR}/
 	install -m 0755 mdrc ${DESTDIR}${BINDIR}/
+	install -m 0755 mdrfserve ${DESTDIR}${BINDIR}/
 	install -m 0644 mdr/*.h ${DESTDIR}${INCLUDEDIR}/mdr/
 	install -m 0644 libmdr.a ${DESTDIR}${LIBDIR}/
 	install -m 0644 libflatconf.a ${DESTDIR}${LIBDIR}/
@@ -141,8 +154,9 @@ install: all
 		./flatconf.pc.sh > ${DESTDIR}${LIBDIR}/pkgconfig/flatconf.pc
 
 clean:
-	rm -f $(DEPDIR)/* *.o mdr_tests xlog_tests mdrc mdrd mdrd_backend_echo \
-		flatconf.c flatconf_tests *.core core .depend \
-		*.so *.so.[0-9]* *.a *.tmp
+	rm -f $(DEPDIR)/* *.o mdr_tests xlog_tests mdrc mdrfserve \
+		mdrd mdrd_backend_echo \
+		mdrd_backend_fileserve flatconf.c flatconf_tests *.core \
+		core .depend *.so *.so.[0-9]* *.a *.tmp
 
 -include $(DEPDIR)/*

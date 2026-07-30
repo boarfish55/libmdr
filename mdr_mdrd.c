@@ -5,7 +5,6 @@
  */
 #include <openssl/x509.h>
 #include <sys/time.h>
-#include <sys/tree.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,29 +12,29 @@
 #include <mdr/mdr.h>
 #include <mdr/mdrd.h>
 #include <mdr/util.h>
+#include <mdr/idxdllist.h>
 #include <poll.h>
 
+static int              sessions_initialized = 0;
+static struct idxdllist sessions;
+
 static int
-session_cmp(struct mdrd_besession *s1, struct mdrd_besession *s2)
+session_cmp(const void *a1, const void *a2)
 {
+	struct mdrd_besession *s1 = (struct mdrd_besession *)a1;
+	struct mdrd_besession *s2 = (struct mdrd_besession *)a2;
 	return (s1->id < s2->id) ? -1 : s1->id > s2->id;
 }
 
-static SPLAY_HEAD(session_tree, mdrd_besession) sessions =
-	SPLAY_INITIALIZER(&sessions);
-/* internal tree; keep its generated symbols out of the exported ABI */
-#pragma GCC visibility push(hidden)
-SPLAY_PROTOTYPE(session_tree, mdrd_besession, entries, session_cmp);
-SPLAY_GENERATE(session_tree, mdrd_besession, entries, session_cmp);
-#pragma GCC visibility pop
-
 static void
-session_free(struct mdrd_besession *s)
+session_free(void *data)
 {
-	if (s == NULL)
+	struct mdrd_besession *s;
+
+	if (data == NULL)
 		return;
 
-	SPLAY_REMOVE(session_tree, &sessions, s);
+	s = (struct mdrd_besession *)data;
 	if (s->cert != NULL)
 		X509_free(s->cert);
 	if (s->data != NULL && s->free_data != NULL)
@@ -43,36 +42,36 @@ session_free(struct mdrd_besession *s)
 	free(s);
 }
 
-int
-mdrd_purge_sessions(struct mdrd_recvhdl *mrh, time_t age_seconds)
-{
-	return mdrd_purge_sessions_cb(mrh, age_seconds, NULL, NULL);
-}
-
+/* Deprecated. */
 int
 mdrd_purge_sessions_cb(struct mdrd_recvhdl *mrh, time_t age_seconds,
     void(*cb)(struct mdrd_besession *, void *), void *cbargs)
 {
-	struct timespec        now;
-	struct mdrd_besession *s, *next;
+	return mdrd_purge_all_sessions(mrh, cb, cbargs);
+}
+
+/*
+ * Free every session unconditionally, running cb (if given) on each before
+ * session_free releases it. Unlike mdrd_purge_sessions, it also frees the
+ * session referenced by mrh (if any), clearing mrh->session so the handle
+ * stays safe to reuse. Pass mrh NULL if no live recvhdl references these
+ * sessions. Meant to replace mdrd_purge_sessions{,_cb}, which will be retired.
+ */
+int
+mdrd_purge_all_sessions(struct mdrd_recvhdl *mrh,
+    void(*cb)(struct mdrd_besession *, void *), void *cbargs)
+{
+	struct mdrd_besession *s;
 	int                    purged = 0;
 
-	// TODO: we should have a heap sorted by last_seen for a more
-	// efficient purge.
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	for (s = SPLAY_MIN(session_tree, &sessions); s != NULL; s = next) {
-		next = SPLAY_NEXT(session_tree, &sessions, s);
-		/*
-		 * Don't delete a session if it's used by the current
-		 * mdrd_recvhdl.
-		 */
-		if ((mrh == NULL || s != mrh->session) &&
-		    now.tv_sec - s->last_seen.tv_sec >= age_seconds) {
-			if (cb != NULL)
-				cb(s, cbargs);
-			session_free(s);
-			purged++;
-		}
+	while ((s = idxdllist_last(&sessions)) != NULL) {
+		if (cb != NULL)
+			cb(s, cbargs);
+		if (mrh != NULL && s == mrh->session)
+			mrh->session = NULL;
+		idxdllist_removek(&sessions, s);
+		session_free(s);
+		purged++;
 	}
 	return purged;
 }
@@ -179,6 +178,32 @@ mdrd_unpack_besesserr(struct umdr *m, uint64_t *id)
 }
 
 int
+mdrd_unpack_bebackoff(struct umdr *m, uint64_t *id)
+{
+	struct umdr_vec uv[1];
+
+	if (umdr_unpack(m, mdr_msg_mdrd_bebackoff, uv,
+	    UMDRVECLEN(uv)) == MDR_FAIL)
+		return MDR_FAIL;
+	*id = uv[0].v.u64;
+
+	return 0;
+}
+
+int
+mdrd_unpack_beresume(struct umdr *m, uint64_t *id)
+{
+	struct umdr_vec uv[1];
+
+	if (umdr_unpack(m, mdr_msg_mdrd_beresume, uv,
+	    UMDRVECLEN(uv)) == MDR_FAIL)
+		return MDR_FAIL;
+	*id = uv[0].v.u64;
+
+	return 0;
+}
+
+int
 mdrd_beout_error(const struct mdrd_besession *sess, uint32_t beout_flags,
     uint32_t errcode, const char *errdesc)
 {
@@ -263,6 +288,16 @@ elapsed_ms_since(struct timespec *ts)
 	return (elapsed.tv_sec * 1000) + (elapsed.tv_nsec / 1000000);
 }
 
+static void
+clear_session(struct mdrd_recvhdl *mrh, struct mdrd_besession *sess)
+{
+	if (sess != NULL) {
+		idxdllist_removek(&sessions, sess);
+		session_free(sess);
+		mrh->session = NULL;
+	}
+}
+
 ptrdiff_t
 mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 {
@@ -274,10 +309,11 @@ mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 	char                   errmsg[64];
 	struct mdrd_besession *sess = NULL, needle, tmpsess;
 	struct umdr            um;
+	int                    remaining_ms;
 
 	uint64_t               id;
 	int                    fd;
-	const struct uint8_t  *peer;
+	const uint8_t         *peer;
 	size_t                 peer_sz;
 	uint16_t               port;
 	const uint8_t         *crt_bytes;
@@ -286,6 +322,13 @@ mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 	struct sockaddr_in    *peer4;
 	struct pollfd          pfd;
 	struct timespec        start;
+
+	int                    (*cb)(struct mdrd_besession *) = NULL;
+
+	if (!sessions_initialized) {
+		idxdllist_init(&sessions, &session_cmp);
+		sessions_initialized = 1;
+	}
 
 	clock_gettime(CLOCK_MONOTONIC, &start);
 
@@ -301,8 +344,10 @@ mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 	 * message may be tied to another session.
 	 */
 	if (mrh->session != NULL) {
-		if (mrh->session->must_free)
+		if (mrh->session->must_free) {
+			idxdllist_removek(&sessions, mrh->session);
 			session_free(mrh->session);
+		}
 		mrh->session = NULL;
 	}
 	mrh->msg = NULL;
@@ -310,17 +355,24 @@ again:
 	pfd.fd = 0;
 	pfd.events = POLLIN;
 	pfd.revents = 0;
-	r = poll(&pfd, 1, timeout_ms);
+
+	/*
+	 * Block until data arrives or the caller's deadline. A negative
+	 * timeout_ms blocks indefinitely. remaining_ms is recomputed against
+	 * a fixed deadline each pass so EINTR/EAGAIN retries don't lose time.
+	 */
+	if (timeout_ms >= 0) {
+		remaining_ms = timeout_ms - elapsed_ms_since(&start);
+		if (remaining_ms < 0)
+			remaining_ms = 0;
+	} else
+		remaining_ms = -1;
+
+	r = poll(&pfd, 1, remaining_ms);
 
 	if (r == -1) {
 		if (errno != EINTR)
 			return MDR_FAIL;
-
-		timeout_ms -= elapsed_ms_since(&start);
-		if (timeout_ms <= 0) {
-			errno = ETIMEDOUT;
-			return MDR_FAIL;
-		}
 		goto again;
 	}
 
@@ -333,12 +385,6 @@ again:
 	    &mdrd_fill, NULL)) == -1) {
 		if (errno != EAGAIN)
 			return MDR_FAIL;
-
-		timeout_ms -= elapsed_ms_since(&start);
-		if (timeout_ms <= 0) {
-			errno = ETIMEDOUT;
-			return MDR_FAIL;
-		}
 		goto again;
 	}
 
@@ -380,10 +426,20 @@ again:
 
 	switch (umdr_dcv(&um)) {
 	case MDR_DCV_MDRD_BECLOSE:
+		cb = mrh->close_cb;
 		r = mdrd_unpack_beclose(&um, &id);
 		break;
 	case MDR_DCV_MDRD_BESESSERR:
+		cb = mrh->session_err_cb;
 		r = mdrd_unpack_besesserr(&um, &id);
+		break;
+	case MDR_DCV_MDRD_BEBACKOFF:
+		cb = mrh->backoff_cb;
+		r = mdrd_unpack_bebackoff(&um, &id);
+		break;
+	case MDR_DCV_MDRD_BERESUME:
+		cb = mrh->resume_cb;
+		r = mdrd_unpack_beresume(&um, &id);
 		break;
 	case MDR_DCV_MDRD_BEIN:
 		r = umdr_unpack(&um, mdr_msg_mdrd_bein,
@@ -422,17 +478,26 @@ again:
 		id = mrh->uv[0].v.u64;
 
 	needle.id = id;
-	sess = SPLAY_FIND(session_tree, &sessions, &needle);
+	sess = idxdllist_lookup(&sessions, &needle);
 
-	if (umdr_dcv(&um) == MDR_DCV_MDRD_BECLOSE ||
-	    umdr_dcv(&um) == MDR_DCV_MDRD_BESESSERR) {
-		if (sess != NULL) {
-			session_free(sess);
-			mrh->session = NULL;
-		}
-		/*
-		 * No response is expected on BECLOSE/BESESSERR.
-		 */
+	switch (umdr_dcv(&um)) {
+	case MDR_DCV_MDRD_BECLOSE:
+	case MDR_DCV_MDRD_BESESSERR:
+		if (cb != NULL)
+			cb(sess);
+		clear_session(mrh, sess);
+		goto again;
+	case MDR_DCV_MDRD_BEBACKOFF:
+	case MDR_DCV_MDRD_BERESUME:
+		if (cb == NULL)
+			xlog(LOG_NOTICE, NULL, "%s: received %s message "
+			    "for client id %" PRIu64 ", but no callback set",
+			    __func__,
+			    (umdr_dcv(&um) == MDR_DCV_MDRD_BEBACKOFF)
+			    ? "backoff"
+			    : "resume", id);
+		else if (cb(sess) == -1)
+			clear_session(mrh, sess);
 		goto again;
 	}
 
@@ -454,7 +519,7 @@ again:
 			bzero(&tmpsess, sizeof(tmpsess));
 			tmpsess.id = id;
 			tmpsess.fd = fd;
-			mdrd_beout_error(&tmpsess, MDRD_BEOUT_FNONE,
+			mdrd_beout_error(&tmpsess, MDRD_BEOUT_FCLOSE,
 			    MDR_ERR_BEFAIL, "mdrd session creation failed");
 			goto again;
 		}
@@ -492,10 +557,22 @@ again:
 		sess->data = NULL;
 		sess->free_data = NULL;
 		clock_gettime(CLOCK_MONOTONIC, &sess->last_seen);
-		SPLAY_INSERT(session_tree, &sessions, sess);
+		if (idxdllist_insert_head(&sessions, sess) == -1) {
+			mdrd_beout_error(sess, MDRD_BEOUT_FCLOSE,
+			    MDR_ERR_BEFAIL, "mdrd session creation failed");
+			session_free(sess);
+			goto again;
+		}
 	} else {
 		sess->is_new = 0;
 		clock_gettime(CLOCK_MONOTONIC, &sess->last_seen);
+		idxdllist_removek(&sessions, sess);
+		if (idxdllist_insert_head(&sessions, sess) == -1) {
+			mdrd_beout_error(sess, MDRD_BEOUT_FCLOSE,
+			    MDR_ERR_BEFAIL, "mdrd session creation failed");
+			session_free(sess);
+			goto again;
+		}
 	}
 
 	mrh->session = sess;

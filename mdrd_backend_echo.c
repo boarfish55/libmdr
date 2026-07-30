@@ -166,8 +166,8 @@ process_messages()
 		}
 	}
 
-	r = mdrd_purge_sessions(NULL, 0);
-	xlog(LOG_NOTICE, NULL, "ending recv loop, puring %d sessions", r);
+	r = mdrd_purge_all_sessions(&mrh, NULL, NULL);
+	xlog(LOG_NOTICE, NULL, "ending recv loop, purging %d sessions", r);
 }
 
 int

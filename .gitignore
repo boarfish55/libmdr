@@ -3,10 +3,13 @@
 *.a
 *.so
 *.so.[0-9]*
+*.so.*
 .build/
 mdr_tests
 mdrc
 mdrd
+mdrd_backend_fileserve
+mdrfserve
 .depend
 .deps
 coverity/
@@ -14,6 +17,8 @@ ca/
 client1/
 client2/
 mdrd_backend_echo
+flatconf_tests
+xlog_tests
 flatconf.c
 cov-int/
 debian/*.ex
@@ -25,3 +30,4 @@ debian/.debhelper/
 debian/debhelper-build-stamp
 debian/*.log
 debian/*.substvars
+testdata/

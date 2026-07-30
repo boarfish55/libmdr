@@ -35,6 +35,7 @@
 #include <mdr/util.h>
 #include <mdr/tlsev.h>
 #include <mdr/xlog.h>
+#include "mdrd_client.h"
 
 const char *program = "mdrd";
 EVP_PKEY   *priv_key = NULL;
@@ -54,6 +55,7 @@ volatile sig_atomic_t reload_cert_triggered = 0;
 volatile sig_atomic_t reload_crls_triggered = 0;
 struct timespec       last_cert_mtime = { 0, 0 };
 struct timespec       next_counter_update = { 0, 0 };
+struct timespec       next_client_msg_dispatch = { 0, 0 };
 struct timespec       next_crl_check = { 0, 0 };
 struct timespec       next_cert_check = { 0, 0 };
 uint64_t              restarts;
@@ -77,16 +79,7 @@ int              crl_count = 0;
  * This structure is used by listeners to to pack all counters prior
  * to writing them to the parent's pipe.
  */
-struct listener_counters {
-	/*
-	 * The remaining counters are aggregated as we get updates from
-	 * the pipes (see counter_pipes below).
-	 */
-	uint64_t              messages_in;
-	uint64_t              messages_in_rejected;
-	uint64_t              messages_out;
-	struct tlsev_counters tlsev;
-} listener_counters;
+struct listener_counters listener_counters;
 
 /*
  * The parent keeps all its backend stats here.
@@ -100,78 +93,41 @@ struct counter_pipes {
 extern char *optarg;
 extern int   optind, opterr, optopt;
 
-struct {
-	char *uid;
-	char *gid;
-	int   enable_coredumps;
-
-	char  counters_sock[PATH_MAX];
-	char  pid_file[PATH_MAX];
-	char  ca_file[PATH_MAX];
-	char  cert_file[PATH_MAX];
-	char  crl_file[PATH_MAX];
-	char  crl_path[PATH_MAX];
-	char  key_file[PATH_MAX];
-	int   require_client_cert;
-	int   monitor_ssl_files;
-
-	uint64_t crl_scan_interval_sec;
-	uint64_t port;
-	uint64_t listen_backlog;
-	uint64_t prefork;
-	uint64_t max_clients;
-	uint64_t max_conn_per_ip;
-	uint64_t socket_timeout_min;
-	uint64_t socket_timeout_max;
-	uint64_t max_payload_size;
-	uint64_t max_cert_size;
-	int      use_rcv_lowat;
-	int      so_debug;
-	uint64_t rcvbuf;
-	uint64_t sndbuf;
-
-	uint64_t **allowed_mdr_domains;
-	uint64_t   dbg_delay_to_backend_seconds;
-
-	char **backend_argv;
-	char  *backend_uid;
-	char  *backend_gid;
-	char   backend_promises[LINE_MAX];
-	char **backend_unveils;
-} mdrd_conf = {
-	"_mdrd",
-	"_mdrd",
-	0,
-	"/var/run/mdrd_counters.sock",
-	"/var/run/mdrd.pid",
-	"",
-	"",
-	"",
-	"",
-	"",
-	0,
-	1,
-	300,
-	9790,
-	128,
-	4,
-	1000,
-	100,
-	2,
-	10,
-	16384,
-	4096,
-	0,
-	0,
-	0,
-	0,
-	NULL,
-	0,
-	NULL,
-	"_mdrd",
-	"_mdrd",
-	"stdio rpath flock",
-	NULL
+struct mdrd_conf mdrd_conf = {
+	"_mdrd",                       /* uid */
+	"_mdrd",                       /* gid */
+	0,                             /* enable coredumps */
+	"/var/run/mdrd_counters.sock", /* counters_sock */
+	"/var/run/mdrd.pid",           /* pid_file */
+	"",                            /* ca_file */
+	"",                            /* cert_file */
+	"",                            /* crl_file */
+	"",                            /* crl_path */
+	"",                            /* key_file */
+	0,                             /* require_client_cert */
+	1,                             /* monitor_ssl_files */
+	300,                           /* crl_scan_interval_sec */
+	9790,                          /* port */
+	128,                           /* listen_backlog */
+	4,                             /* prefork */
+	1000,                          /* max_clients */
+	100,                           /* max_conn_per_ip */
+	131072,                        /* max_queued_bytes */
+	2,                             /* socket_timeout_min */
+	10,                            /* socket_timeout_max */
+	16384,                         /* max_payload_size */
+	4096,                          /* max_cert_size */
+	0,                             /* use_rcv_lowat */
+	0,                             /* so_debug */
+	0,                             /* rcvbuf */
+	0,                             /* sndbuf */
+	NULL,                          /* allowed_mdr_domains */
+	0,                             /* dbg_delay_to_backend_seconds */
+	NULL,                          /* backend_argv */
+	"_mdrd",                       /* backend_uid */
+	"_mdrd",                       /* backend_gid */
+	"stdio rpath flock",           /* backend_promises */
+	NULL                           /* backend_unveils */
 };
 
 struct flatconf flatconf_vars[] = {
@@ -284,6 +240,12 @@ struct flatconf flatconf_vars[] = {
 		sizeof(mdrd_conf.max_conn_per_ip)
 	},
 	{
+		"max_queued_bytes",
+		FLATCONF_ULONG,
+		&mdrd_conf.max_queued_bytes,
+		sizeof(mdrd_conf.max_queued_bytes)
+	},
+	{
 		"socket_timeout_min",
 		FLATCONF_ULONG,
 		&mdrd_conf.socket_timeout_min,
@@ -375,57 +337,6 @@ struct flatconf flatconf_vars[] = {
 	},
 	FLATCONF_LAST
 };
-
-static int
-pack_bein(struct pmdr *m, uint64_t id, int fd, struct sockaddr_in6 *peer,
-    struct umdr *msg, X509 *peer_cert)
-{
-	int              cert_len = 0;
-	unsigned char   *cert_buf;
-	struct pmdr_vec  pv[6];
-
-	if (peer_cert != NULL) {
-		cert_len = i2d_X509(peer_cert, NULL);
-		if (cert_len < 0) {
-			xlog(LOG_ERR, NULL, "%s: i2d_X509() < 0", __func__);
-			return -1;
-		}
-	}
-
-	if (cert_len > mdrd_conf.max_cert_size) {
-		xlog(LOG_ERR, NULL, "%s: X509 length above limit: "
-		    "%d > %" PRIu64, __func__, cert_len,
-		    mdrd_conf.max_cert_size);
-		return -1;
-	}
-
-	pv[0].type = MDR_U64;
-	pv[0].v.u64 = id;
-	pv[1].type = MDR_I32;
-	pv[1].v.i32 = fd;
-	pv[2].type = MDR_B;
-	pv[2].v.b.bytes = (peer->sin6_family == AF_INET6)
-	    ? peer->sin6_addr.s6_addr
-	    : (uint8_t *)&(((struct sockaddr_in *)peer)->sin_addr.s_addr);
-	pv[2].v.b.sz = (peer->sin6_family == AF_INET6) ? 16 : 4;
-	pv[3].type = MDR_U16;
-	pv[3].v.u16 = (peer->sin6_family == AF_INET6)
-	    ? ntohs(peer->sin6_port)
-	    : ntohs(((struct sockaddr_in *)peer)->sin_port);
-	pv[4].type = MDR_M;
-	pv[4].v.umdr = msg;
-	pv[5].type = MDR_RSVB;
-	pv[5].v.rsvb.dst = (void **)&cert_buf;
-	pv[5].v.rsvb.sz = cert_len;
-	if (pmdr_pack(m, mdr_msg_mdrd_bein, pv, PMDRVECLEN(pv)) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno, "%s: mdr_pack", __func__);
-		return -1;
-	}
-	if (peer_cert != NULL)
-		i2d_X509(peer_cert, &cert_buf);
-
-	return 0;
-}
 
 /*
  *  The verification callback can be used to customise the operation of
@@ -525,384 +436,6 @@ listener_handle_signals(int sig)
 		shutdown_triggered = 1;
 		tlsev_shutdown(&listener);
 	}
-}
-
-struct client_cb_data {
-	size_t       len;
-	char        *buf;
-	size_t       buf_sz;
-	struct umdr  msg;
-	int          send_cert;
-};
-
-static void
-client_close_cb(struct tlsev *t, void *data)
-{
-	struct pmdr     bemsg;
-	struct pmdr_vec pv[1];
-	char            buf[mdr_hdr_size(0) + sizeof(uint64_t)];
-
-	pmdr_init(&bemsg, buf, sizeof(buf), MDR_FNONE);
-	pv[0].type = MDR_U64;
-	pv[0].v.u64 = tlsev_id(t);
-	if (pmdr_pack(&bemsg, mdr_msg_mdrd_beclose, pv,
-	    PMDRVECLEN(pv)) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno, "%s: pmdr_pack", __func__);
-	} else {
-		if (writeall(backend_wfd, pmdr_buf(&bemsg),
-		    pmdr_size(&bemsg)) == -1)
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
-	}
-
-	struct client_cb_data *cb_data = (struct client_cb_data *)data;
-	if (cb_data->buf != NULL)
-		free(cb_data->buf);
-	free(cb_data);
-}
-
-static int
-error_reply(struct tlsev *t, enum mdr_err_code errcode, const char *errdesc)
-{
-	struct pmdr     pm;
-	char            pbuf[mdr_spec_base_sz(mdr_msg_error, strlen(errdesc))];
-	struct pmdr_vec pv[2];
-
-	pmdr_init(&pm, pbuf, sizeof(pbuf), MDR_FNONE);
-	pv[0].type = MDR_U32;
-	pv[0].v.u32 = errcode;
-	pv[1].type = MDR_S;
-	pv[1].v.s = errdesc;
-	if (pmdr_pack(&pm, mdr_msg_error, pv, PMDRVECLEN(pv)) == MDR_FAIL)
-		return -1;
-	if (tlsev_reply(t, pmdr_buf(&pm), pmdr_size(&pm)) <= 0)
-		return -1;
-	return 0;
-}
-
-/*
- * Message is coming from remote client, we're passing it to the
- * backend.
- */
-static int
-client_msg_in_cb(struct tlsev *t, const char *buf, size_t n, void **data)
-{
-	struct client_cb_data *cb_data = (struct client_cb_data *)(*data);
-	void                  *tmp;
-	struct pmdr            bein;
-	int                    status = 0, i;
-	struct timespec        ts;
-	char                   errmsg[128];
-	char                   bein_buf[mdrd_conf.max_payload_size +
-	    mdrd_conf.max_cert_size + 128]; /* 128 bytes for bein itself */
-
-	if (cb_data == NULL) {
-		*data = malloc(sizeof(struct client_cb_data));
-		if (*data == NULL) {
-			xlog_strerror(LOG_ERR, errno, "%s: malloc", __func__);
-			return -1;
-		}
-		bzero(*data, sizeof(struct client_cb_data));
-		cb_data = (struct client_cb_data *)(*data);
-		cb_data->send_cert = 1;
-		cb_data->buf = malloc(n);
-		if (cb_data->buf == NULL) {
-			free(cb_data);
-			cb_data = NULL;
-			*data = NULL;
-			xlog_strerror(LOG_ERR, errno, "%s: malloc", __func__);
-			return -1;
-		}
-		cb_data->buf_sz = n;
-	} else if (cb_data->len + n > cb_data->buf_sz) {
-		tmp = realloc(cb_data->buf, cb_data->len + n);
-		if (tmp == NULL) {
-			xlog_strerror(LOG_ERR, errno, "%s: realloc", __func__);
-			return -1;
-		}
-		cb_data->buf = tmp;
-		cb_data->buf_sz = cb_data->len + n;
-	}
-
-	memcpy(cb_data->buf + cb_data->len, buf, n);
-	cb_data->len += n;
-
-again:
-	if (umdr_init(&cb_data->msg, cb_data->buf, cb_data->len,
-	    MDR_FNONE) == MDR_FAIL) {
-		switch (errno) {
-		case EAGAIN:
-			return 0;
-		case ENOTSUP:
-			xlog_strerror(LOG_ERR, errno,
-			    "%s: umdr_init", __func__);
-			error_reply(t, MDR_ERR_NOTSUPP,
-			    "mdr extension not supported");
-			return -1;
-		case EBADMSG:
-		case EOVERFLOW:
-			xlog_strerror(LOG_ERR, errno,
-			    "%s: umdr_init", __func__);
-			error_reply(t, MDR_ERR_BADMSG,
-			    "invalid message header");
-			return -1;
-		default:
-			xlog_strerror(LOG_ERR, errno,
-			    "%s: umdr_init", __func__);
-			error_reply(t, MDR_ERR_BEFAIL, "backend failure");
-			return -1;
-		}
-	}
-
-	if (umdr_size(&cb_data->msg) > mdrd_conf.max_payload_size) {
-		xlog_strerror(LOG_ERR, errno, "%s: mdr size is above our "
-		    "configured maximum size of %" PRIu64 " bytes", __func__,
-		    mdrd_conf.max_payload_size);
-		snprintf(errmsg, sizeof(errmsg),
-		    "payload size in excess of configured limit (%"
-		    PRIu64 " bytes)", mdrd_conf.max_payload_size);
-		error_reply(t, MDR_ERR_SZEX, errmsg);
-		return -1;
-	}
-
-	if (umdr_pending(&cb_data->msg) > 0) {
-		errno = EAGAIN;
-		return 0;
-	}
-
-	listener_counters.messages_in++;
-
-	for (i = 0; mdrd_conf.allowed_mdr_domains &&
-	    mdrd_conf.allowed_mdr_domains[i] != NULL; i++) {
-		if (umdr_domain(&cb_data->msg) ==
-		    *mdrd_conf.allowed_mdr_domains[i])
-			break;
-	}
-
-	/*
-	 * Not having configured allowed_mdr_domains means we allow
-	 * everything.
-	 */
-	if (mdrd_conf.allowed_mdr_domains &&
-	    mdrd_conf.allowed_mdr_domains[i] == NULL) {
-		if (error_reply(t, MDR_ERR_NOTSUPP, "unsupported domain") == -1)
-			return -1;
-		listener_counters.messages_in_rejected++;
-		xlog(LOG_ERR, NULL,
-		    "%s: domain not allowed", __func__);
-		goto end;
-	}
-
-	pmdr_init(&bein, bein_buf, sizeof(bein_buf), MDR_FNONE);
-	if ((status = pack_bein(&bein, tlsev_id(t), tlsev_fd(t),
-	    tlsev_peer(t), &cb_data->msg,
-	    (cb_data->send_cert) ? tlsev_peer_cert(t) : NULL)) == 0) {
-		/*
-		 * We only sent the cert the first time; backend should
-		 * remember it.
-		 */
-		cb_data->send_cert = 0;
-
-		/*
-		 * Useful for debugging backends, to give time to attach
-		 * with a debugger.
-		 */
-		if (mdrd_conf.dbg_delay_to_backend_seconds > 0) {
-			xlog(LOG_NOTICE, NULL, "holding before passing "
-			    "message to our child (pid %u)", backend_pid);
-			ts.tv_sec = mdrd_conf.dbg_delay_to_backend_seconds;
-			ts.tv_nsec = 0;
-			nanosleep(&ts, NULL);
-		}
-
-		// TODO: we'll need to implement a queue of messages
-		// to the backend so we can do non-blocking.
-		// It has to be one queue per client, so that if the
-		// client goes away we just cancel all requests, and also
-		// such that we have fair queueing with a limit per client.
-		// When a client has something in its queue, we add it to
-		// a heap of clients where priority is given to clients with
-		// fewer messages.
-		if ((status = writeall(backend_wfd, pmdr_buf(&bein),
-		    pmdr_size(&bein))) == -1) {
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
-		}
-	}
-end:
-	memmove(cb_data->buf, cb_data->buf + umdr_size(&cb_data->msg),
-	    cb_data->len - umdr_size(&cb_data->msg));
-	cb_data->len -= umdr_size(&cb_data->msg);
-
-	if (status == -1)
-		return -1;
-
-	/* We may have more complete messages in our buffer */
-	goto again;
-}
-
-/*
- * A message comes from our backend, destined for the remote client.
- */
-static int
-backend_msg_in_cb(int fd)
-{
-	struct umdr      beout;
-	struct pmdr      reply;
-	char             beout_buf[mdrd_conf.max_payload_size + 64];
-	char             reply_buf[32];
-	struct tlsev    *t;
-	uint64_t         id;
-	int              tlsfd, r;
-	uint32_t         beout_flags;
-	struct umdr_vec  uv[4];
-	struct pmdr_vec  pv[1];
-
-	if ((r = mdr_buf_from_fd(fd, beout_buf,
-	    sizeof(beout_buf))) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno,
-		    "%s: mdr_buf_from_fd", __func__);
-		goto fail;
-	}
-
-	if (r == 0) {
-		xlog(LOG_ERR, NULL,
-		    "%s: mdr_buf_from_fd: EOF from backend", __func__);
-		goto fail;
-	}
-
-	// TODO: we need an "out" queue of messages tied to a tlsev,
-	// that we can retry during listener_tasks. When our outqueue
-	// is full we could send a backoff message to the backend
-	// for this session ID.
-
-	if (umdr_init(&beout, beout_buf, r, MDR_FNONE) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno,
-		    "%s: umdr_init/beout", __func__);
-		goto fail;
-	}
-
-	switch (umdr_dcv(&beout)) {
-	case MDR_DCV_MDR_ERROR:
-		if (umdr_unpack(&beout, mdr_msg_error,
-		    uv, UMDRVECLEN(uv)) == MDR_FAIL) {
-			xlog_strerror(LOG_ERR, errno,
-			    "%s: umdr_unpack/mdr_msg_error", __func__);
-			goto fail;
-		}
-		xlog(LOG_ERR, NULL,
-		    "%s: error from backend: code=%u, msg=%s",
-		    __func__, uv[0].v.u32, uv[1].v.s.bytes);
-		goto fail;
-	case MDR_DCV_MDRD_BEOUT:
-		if (umdr_unpack(&beout, mdr_msg_mdrd_beout,
-		    uv, UMDRVECLEN(uv)) == MDR_FAIL) {
-			xlog_strerror(LOG_ERR, errno,
-			    "%s: umdr_unpack/mdr_msg_mdrd_beout", __func__);
-			goto fail;
-		}
-		break;
-	case MDR_DCV_MDRD_BEOUT_EMPTY:
-		if (umdr_unpack(&beout, mdr_msg_mdrd_beout_empty,
-		    uv, UMDRVECLEN(uv)) == MDR_FAIL) {
-			xlog_strerror(LOG_ERR, errno,
-			    "%s: umdr_unpack/mdr_msg_mdrd_beout_empty",
-			    __func__);
-			goto fail;
-		}
-		break;
-	default:
-		xlog(LOG_ERR, NULL,
-		    "%s: unknown message from backend: 0x%" PRIx64,
-		    __func__, umdr_dcv(&beout));
-		goto fail;
-	}
-
-	id = uv[0].v.u64;
-	tlsfd = uv[1].v.i32;
-	beout_flags = uv[2].v.u32;
-
-	pmdr_init(&reply, reply_buf, sizeof(reply_buf), MDR_FNONE);
-
-	if ((t = tlsev_get(&listener, tlsfd)) == NULL) {
-		xlog(LOG_ERR, NULL,
-		    "%s: tlsev_get on fd %d not found", __func__, fd);
-		pv[0].type = MDR_U64;
-		pv[0].v.u64 = id;
-		if (pmdr_pack(&reply, mdr_msg_mdrd_besesserr,
-		    pv, PMDRVECLEN(pv)) == MDR_FAIL) {
-			xlog(LOG_ERR, NULL,
-			    "%s: pmdr_pack/mdr_msg_mdrd_besesserr", __func__);
-			return 1;
-		}
-		// TODO: possible deadlock with full buffer, we should
-		// somehow queue this, same place as when we get stuff
-		// from clients.
-		if (writeall(backend_wfd, pmdr_buf(&reply),
-		    pmdr_size(&reply)) == -1) {
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
-		}
-		return 1;
-	}
-
-	if (tlsev_id(t) != id) {
-		xlog(LOG_ERR, NULL,
-		    "%s: received beout from backend for a client that is "
-		    "gone on fd %d", __func__, tlsfd);
-		pv[0].type = MDR_U64;
-		pv[0].v.u64 = id;
-		if (pmdr_pack(&reply, mdr_msg_mdrd_besesserr,
-		    pv, PMDRVECLEN(pv)) == MDR_FAIL) {
-			xlog(LOG_ERR, NULL,
-			    "%s: pmdr_pack/mdr_msg_mdrd_besesserr", __func__);
-			return 1;
-		}
-		// TODO: possible deadlock with full buffer, we should
-		// somehow queue this, same place as when we get stuff
-		// from clients.
-		if (writeall(backend_wfd, pmdr_buf(&reply),
-		    pmdr_size(&reply)) == -1) {
-			xlog_strerror(LOG_ERR, errno, "%s: writeall", __func__);
-		}
-		return 1;
-	}
-
-	if (umdr_dcv(&beout) == MDR_DCV_MDRD_BEOUT_EMPTY) {
-		if (beout_flags & MDRD_BEOUT_FCLOSE)
-			tlsev_drain(t);
-		return 1;
-	}
-
-	if ((r = tlsev_reply(t, umdr_buf(&uv[3].v.m),
-	    umdr_size(&uv[3].v.m))) <= 0 ||
-	    beout_flags & MDRD_BEOUT_FCLOSE)
-		tlsev_drain(t);
-
-	listener_counters.messages_out++;
-
-	/*
-	 * TODO: backend could overflow us here. We should cap how many
-	 * bytes pending we have and create a message to tell our backend
-	 * to stop pause message for this client.
-	 *
-	 * Check the result of tlsev_outbufsz(t) and determine what's
-	 * acceptable.
-	 *
-	 * This only matters in a "streaming" situation where we don't
-	 * have 1:1 requests/replies. We'll need a message serial number
-	 * to properly inform the backend where to resme.
-	 * The code above assumes we get a "beout" from the backend,
-	 * always, so it's not yet able to support this kind of streaming.
-	 */
-
-	return 1;
-fail:
-	/*
-	 * We completely shutdown when getting we can't properly decode
-	 * from the backend because chances are we may not be able to
-	 * recover.
-	 */
-	tlsev_shutdown(&listener);
-	shutdown_triggered = 1;
-	return 0;
 }
 
 static int
@@ -1088,6 +621,7 @@ cleanup()
 {
 	SSL_CTX_free(ssl_ctx);
 	tlsev_destroy(&listener);
+	mdrd_client_shutdown();
 	mdr_registry_clear();
 	flatconf_free(flatconf_vars);
 	if (counter_pipes != NULL)
@@ -1222,9 +756,35 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		listener_counters.messages_in = 0;
 		listener_counters.messages_in_rejected = 0;
 		listener_counters.messages_out = 0;
+		listener_counters.client_holds = 0;
+		listener_counters.client_unholds = 0;
+		listener_counters.backend_backoffs = 0;
+		listener_counters.backend_resumes = 0;
 
 		memcpy(&next_counter_update, &now, sizeof(now));
 		next_counter_update.tv_sec += 1;
+	}
+
+	if (timespeccmp(&now, &next_client_msg_dispatch, >=)) {
+		/*
+		 * In case the backend pipe was full, make sure
+		 * to drain pending client messages.
+		 */
+		while ((r = client_dispatch_msg())) {
+			if (r == -1) {
+				xlog_strerror(LOG_ERR, errno,
+				    "%s: client_dispatch_msg", __func__);
+				break;
+			}
+		}
+		memcpy(&next_client_msg_dispatch, &now, sizeof(now));
+
+		/*
+		 * Don't attempt again for 100ms. This isn't
+		 * bad given we'll also try anytime we get
+		 * bytes from clients.
+		 */
+		next_client_msg_dispatch.tv_nsec += 100000000;
 	}
 
 	if (reload_cert_triggered ||
@@ -1267,6 +827,11 @@ run()
 		err(1, "sigaction");
 	}
 
+	if (mdrd_client_init() == -1) {
+		xlog_strerror(LOG_ERR, errno, "mdrd_client_init");
+		return 1;
+	}
+
 	if (tlsev_init(&listener, accept_socks, accept_socks_count,
 	    mdrd_conf.max_clients, ssl_ctx, &client_msg_in_cb,
 	    &client_close_cb) == -1) {
@@ -1284,6 +849,11 @@ run()
 		return 1;
 	}
 	tlsev_auto_rcv_lowat(&listener, mdrd_conf.use_rcv_lowat);
+	if (tlsev_set_outbuf_drained_cb(&listener,
+	    &client_outbuf_drained_cb) == -1) {
+		xlog_strerror(LOG_ERR, errno, "tlsev_set_outbuf_drained_cb");
+		return 1;
+	}
 
 	if (tlsev_add_fd_cb(&listener, &backend_reader)) {
 		xlog_strerror(LOG_ERR, errno, "tlsev_add_fd_cb");
@@ -1482,6 +1052,11 @@ read_counters()
 		printf("  messages_in_rejected: %" PRIu64 "\n",
 		    c.messages_in_rejected);
 		printf("  messages_out: %" PRIu64 "\n", c.messages_out);
+		printf("  client_holds: %" PRIu64 "\n", c.client_holds);
+		printf("  client_unholds: %" PRIu64 "\n", c.client_unholds);
+		printf("  backend_backoffs: %" PRIu64 "\n", c.backend_backoffs);
+		printf("  backend_resumes: %" PRIu64 "\n", c.backend_resumes);
+
 		printf("  raw_bytes_in: %" PRIu64 "\n", c.tlsev.raw_bytes_in);
 		printf("  raw_bytes_out: %" PRIu64 "\n", c.tlsev.raw_bytes_out);
 		printf("  ssl_bytes_in: %" PRIu64 "\n", c.tlsev.ssl_bytes_in);
@@ -1522,6 +1097,10 @@ read_counters()
 		global.messages_in += c.messages_in;
 		global.messages_in_rejected += c.messages_in_rejected;
 		global.messages_out += c.messages_out;
+		global.client_holds += c.client_holds;
+		global.client_unholds += c.client_unholds;
+		global.backend_backoffs += c.backend_backoffs;
+		global.backend_resumes += c.backend_resumes;
 	}
 	close(fd);
 
@@ -1531,6 +1110,11 @@ read_counters()
 	printf("  messages_in_rejected: %" PRIu64 "\n",
 	    global.messages_in_rejected);
 	printf("  messages_out: %" PRIu64 "\n", global.messages_out);
+	printf("  client_holds: %" PRIu64 "\n", global.client_holds);
+	printf("  client_unholds: %" PRIu64 "\n", global.client_unholds);
+	printf("  backend_backoffs: %" PRIu64 "\n", global.backend_backoffs);
+	printf("  backend_resumes: %" PRIu64 "\n", global.backend_resumes);
+
 	printf("  raw_bytes_in: %" PRIu64 "\n", global.tlsev.raw_bytes_in);
 	printf("  raw_bytes_out: %" PRIu64 "\n", global.tlsev.raw_bytes_out);
 	printf("  ssl_bytes_in: %" PRIu64 "\n", global.tlsev.ssl_bytes_in);
@@ -1625,6 +1209,10 @@ spawn_backend(int idx)
 	    mdrd_conf.backend_uid, mdrd_conf.backend_gid,
 	    xerrz(&e)) == -1) {
 		xlog(LOG_ERR, &e, __func__);
+		return -1;
+	}
+	if (fcntl(backend_wfd, F_SETFL, O_NONBLOCK) == -1) {
+		xlog_strerror(LOG_ERR, errno, "pipe");
 		return -1;
 	}
 	xlog(LOG_NOTICE, NULL, "spawned backend with pid %d",
@@ -1885,6 +1473,13 @@ main(int argc, char **argv)
 	if (mdrd_conf.listen_backlog < 1)
 		errx(1, "invalid listen backlog size specified");
 
+	/*
+	 * We use max_clients in a few calculations and size must be at least
+	 * 2 to prevent divide by zero.
+	 */
+	if (mdrd_conf.max_clients < 2)
+		errx(1, "invalid max_clients specified; must be at least 2");
+
 	if (mdrd_conf.socket_timeout_min >= INT_MAX)
 		errx(1, "invalid min socket timeout");
 	if (mdrd_conf.socket_timeout_max >= INT_MAX)
@@ -1892,6 +1487,10 @@ main(int argc, char **argv)
 	if (mdrd_conf.socket_timeout_min >
 	    mdrd_conf.socket_timeout_max)
 		errx(1, "socket timeout min > max");
+
+	if (mdrd_conf.max_queued_bytes < mdrd_conf.max_payload_size * 2)
+		errx(1, "max_queued_bytes must be at least twice "
+		    "max_payload_size");
 
 	sigemptyset(&act.sa_mask);
 	act.sa_flags = 0;
@@ -1901,6 +1500,12 @@ main(int argc, char **argv)
 	    sigaction(SIGTERM, &act, NULL) == -1) {
 		err(1, "sigaction");
 	}
+
+	sigemptyset(&act.sa_mask);
+	act.sa_flags = 0;
+	act.sa_handler = SIG_IGN;
+	if (sigaction(SIGPIPE, &act, NULL) == -1)
+		err(1, "sigaction");
 
 	if (!foreground) {
 		if (daemonize(program, mdrd_conf.pid_file,

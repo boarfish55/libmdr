@@ -9,6 +9,7 @@
 .Sh NAME
 .Nm tlsev_id ,
 .Nm tlsev_fd ,
+.Nm tlsev_cb_data ,
 .Nm tlsev_peer ,
 .Nm tlsev_peer_cert ,
 .Nm tlsev_get ,
@@ -20,6 +21,8 @@
 .Fn tlsev_id "struct tlsev *t"
 .Ft int
 .Fn tlsev_fd "struct tlsev *t"
+.Ft void *
+.Fn tlsev_cb_data "struct tlsev *t"
 .Ft struct sockaddr_in6 *
 .Fn tlsev_peer "struct tlsev *t"
 .Ft X509 *
@@ -50,6 +53,19 @@ returns the kernel file descriptor backing the client's TCP socket.
 The descriptor is owned by the listener; callers must not
 .Xr close 2
 it.
+.Pp
+.Fn tlsev_cb_data
+returns the per-connection state last stored in the
+.Vt "void **"
+slot by the
+.Fa in_cb
+callback registered at
+.Xr tlsev_init 3
+time, or
+.Dv NULL
+if the callback has not stored anything yet.
+It allows code paths that hold only the session pointer to reach that
+state without threading it through separately.
 .Pp
 .Fn tlsev_peer
 returns a pointer to the
@@ -109,6 +125,7 @@ and
 .Fn tlsev_fd
 return the values described above.
 .Pp
+.Fn tlsev_cb_data ,
 .Fn tlsev_peer ,
 .Fn tlsev_peer_cert ,
 .Fn tlsev_get ,

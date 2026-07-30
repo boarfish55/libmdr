@@ -10,6 +10,7 @@
 .Nm tlsev_set_socket_timeouts ,
 .Nm tlsev_set_max_conns_per_ip ,
 .Nm tlsev_auto_rcv_lowat ,
+.Nm tlsev_set_outbuf_drained_cb ,
 .Nm tlsev_add_fd_cb
 .Nd tune a tlsev listener and extend its event loop
 .Sh SYNOPSIS
@@ -20,6 +21,11 @@
 .Fn tlsev_set_max_conns_per_ip "struct tlsev_listener *l" "uint16_t n"
 .Ft int
 .Fn tlsev_auto_rcv_lowat "struct tlsev_listener *l" "int on"
+.Ft int
+.Fo tlsev_set_outbuf_drained_cb
+.Fa "struct tlsev_listener *l"
+.Fa "void (*cb)(struct tlsev *, void *)"
+.Fc
 .Ft int
 .Fn tlsev_add_fd_cb "struct tlsev_listener *l" "struct tlsev_fd_cb *fd_cb"
 .Sh DESCRIPTION
@@ -95,6 +101,32 @@ The default, established by
 .Xr tlsev_init 3 ,
 is enabled.
 .Pp
+.Fn tlsev_set_outbuf_drained_cb
+registers a callback invoked from the event loop whenever a client's
+outgoing buffer transitions to empty, that is, when the last buffered
+byte reported by
+.Xr tlsev_outbufsz 3
+reaches the socket.
+The callback receives the
+.Vt "struct tlsev *"
+and the per-connection state last stored through the
+.Fa in_cb
+slot
+.Pq see Xr tlsev_init 3 .
+It is not invoked for connections marked for draining with
+.Xr tlsev_drain 3 ,
+since those are about to be closed.
+The callback may queue further output with
+.Xr tlsev_reply 3 ,
+which re-enables write polling on its own.
+Passing
+.Dv NULL
+removes the callback; none is registered by default.
+This is typically used to signal an upstream producer that a
+slow client it was told to back off from has caught up; see
+.Xr tlsev_reply 3
+for the related flow-control functions.
+.Pp
 .Fn tlsev_add_fd_cb
 registers an additional file descriptor with the listener's event loop.
 .Fa fd_cb
@@ -124,14 +156,15 @@ becomes readable, with
 as its only argument.
 .El
 .Sh RETURN VALUES
-All four functions return 0 on success and \-1 on failure with
+All five functions return 0 on success and \-1 on failure with
 .Va errno
 set to indicate the error.
 .Sh ERRORS
 .Fn tlsev_set_socket_timeouts ,
 .Fn tlsev_set_max_conns_per_ip ,
+.Fn tlsev_auto_rcv_lowat ,
 and
-.Fn tlsev_auto_rcv_lowat
+.Fn tlsev_set_outbuf_drained_cb
 fail with:
 .Bl -tag -width Er
 .It Bq Er EINVAL

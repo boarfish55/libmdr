@@ -1,6 +1,6 @@
 CC = cc
 EXTRA_CFLAGS =
-VERSION = 0.9.3
+VERSION = 0.10.0
 VERSION_MAJOR != echo ${VERSION} | cut -d. -f 1
 CFLAGS = -Wall -Wmissing-prototypes -g ${EXTRA_CFLAGS}
 INCLUDES = -I.
@@ -9,19 +9,24 @@ YACC=yacc
 PREFIX ?= /usr/local
 INSTALL_OWNER ?= root
 
-SRCS = mdr.c mdrc.c mdr_mdrd.c mdr_tests.c flatconf.c idxheap.c tlsev.c \
-	util.c xlog.c
+SRCS = mdr.c mdrc.c mdrfserve.c mdr_mdrd.c mdr_tests.c flatconf.c idxheap.c \
+       idxdllist.c tlsev.c util.c xlog.c
 
-MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o util.pic.o \
-	      xlog.pic.o
+MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o \
+	      idxdllist.pic.o util.pic.o xlog.pic.o
 MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o util.o xlog.o
-MDRD_OBJS = mdrd.o idxheap.o flatconf.o mdr.o mdr_mdrd.o tlsev.o util.o xlog.o
+MDRD_OBJS = mdrd.o idxheap.o idxdllist.o flatconf.o mdr.o mdr_mdrd.o mdrd_client.o \
+	    tlsev.o util.o xlog.o
 MDRC_OBJS = mdrc.o mdr.o
+MDRFSERVE_OBJS = mdrfserve.o mdr.o
 BE_ECHO_OBJS = mdrd_backend_echo.o mdr.o mdr_mdrd.o xlog.o util.o
+BE_FILESERVE_OBJS = mdrd_backend_fileserve.o mdr.o mdr_mdrd.o xlog.o util.o
 MDR_TESTS_OBJS = mdr_tests.o mdr.o util.o xlog.o
 XLOG_TESTS_OBJS = xlog_tests.o xlog.o
 
-all: .depend mdrc mdr_tests xlog_tests mdrd mdrd_backend_echo libmdr.a \
+all: .depend mdrc mdrfserve mdr_tests xlog_tests mdrd mdrd_backend_echo \
+	mdrd_backend_fileserve \
+	libmdr.a \
 	libmdr.so.${VERSION} \
 	libflatconf.a libflatconf.so.${VERSION}
 
@@ -60,11 +65,17 @@ xlog_tests: ${XLOG_TESTS_OBJS}
 mdrc: ${MDRC_OBJS}
 	${CC} ${CFLAGS} ${MDRC_OBJS} ${LIBS} -o $@
 
+mdrfserve: ${MDRFSERVE_OBJS}
+	${CC} ${CFLAGS} ${MDRFSERVE_OBJS} ${LIBS} -o $@
+
 mdrd: ${MDRD_OBJS}
 	${CC} ${CFLAGS} ${MDRD_OBJS} ${LIBS} -o $@
 
 mdrd_backend_echo: ${BE_ECHO_OBJS}
 	${CC} ${CFLAGS} ${BE_ECHO_OBJS} ${LIBS} -o $@
+
+mdrd_backend_fileserve: ${BE_FILESERVE_OBJS}
+	${CC} ${CFLAGS} ${BE_FILESERVE_OBJS} ${LIBS} -o $@
 
 test: mdr_tests
 	test -x /usr/bin/valgrind \
@@ -84,8 +95,10 @@ install: all
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man8
 
 	install -o root -g bin -m 0555 mdrc ${PREFIX}/bin/
+	install -o root -g bin -m 0555 mdrfserve ${PREFIX}/bin/
 	install -o root -g bin -m 0555 mdrd ${PREFIX}/sbin/
 	install -o root -g bin -m 0555 mdrd_backend_echo ${PREFIX}/libexec/libmdr/
+	install -o root -g bin -m 0555 mdrd_backend_fileserve ${PREFIX}/libexec/libmdr/
 	install -o root -g bin -m 0444 libmdr.a ${PREFIX}/lib/
 	install -o root -g bin -m 0444 libmdr.so.* ${PREFIX}/lib/
 	install -o root -g bin -m 0444 libflatconf.a ${PREFIX}/lib/
@@ -98,5 +111,6 @@ install: all
 	install -o root -g bin -m 0444 man/*.8 ${PREFIX}/man/man8/
 
 clean:
-	rm -f *.o mdr_tests mdrc mdrd mdrd_backend_echo \
-		flatconf.c *.core .depend *.so.[0-9]* *.a *.tmp
+	rm -f *.o mdr_tests mdrc mdrfserve mdrd mdrd_backend_echo \
+		mdrd_backend_fileserve flatconf.c *.core \
+		.depend *.so.[0-9]* *.a *.tmp
