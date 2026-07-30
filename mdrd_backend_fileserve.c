@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: ISC
  */
 #include <sys/file.h>
+#include <sys/param.h>
 #include <sys/types.h>
 #include <sys/queue.h>
 #include <sys/socket.h>
@@ -43,15 +44,16 @@ enum op_type {
 };
 
 struct session {
-	uint64_t             id;
-	enum op_type         op;
-	int                  fd;
-	uint64_t             fsize;
-	int                  linked;
-	TAILQ_ENTRY(session) entry;
+	struct mdrd_besession *besess;
+	enum op_type           op;
+	int                    fd;
+	uint64_t               fsize;
+	int                    linked;
+	TAILQ_ENTRY(session)   entry;
 };
-TAILQ_HEAD(session_list, session) busy_sessions =
-    TAILQ_HEAD_INITIALIZER(busy_sessions);
+
+TAILQ_HEAD(session_list, session) active_gets =
+    TAILQ_HEAD_INITIALIZER(active_gets);
 
 static void
 free_session(void *data)
@@ -63,7 +65,7 @@ free_session(void *data)
 	 */
 	if (s->linked) {
 		close(s->fd);
-		TAILQ_REMOVE(&busy_sessions, s, entry);
+		TAILQ_REMOVE(&active_gets, s, entry);
 	}
 	free(data);
 }
@@ -73,6 +75,84 @@ usage()
 {
 	fprintf(stderr, "Usage: " PROGRAM " <CA file> <CRL file>\n");
 	exit(1);
+}
+
+static void
+get(struct mdrd_recvhdl *mrh)
+{
+	struct umdr_vec  uv[1];
+	struct pmdr_vec  pv[1];
+	struct pmdr      pm;
+	char             pbuf[mdr_spec_base_sz(mdr_msg_fileserve_get_ok, 0)];
+	const char      *fpath;
+	struct session  *s = (struct session *)mrh->session->data;
+	struct stat      st;
+
+	if (s->op != OP_NONE) {
+		mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE, MDR_ERR_FAIL,
+		    "other operation in progress");
+		return;
+	}
+
+	if (umdr_unpack(mrh->msg, mdr_msg_fileserve_get, uv,
+	    UMDRVECLEN(uv)) == MDR_FAIL) {
+		xlog_strerror(LOG_ERR, errno, "%s: umdr_unpack", __func__);
+		mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE, MDR_ERR_BEFAIL,
+		    "backend failed");
+		return;
+	}
+	fpath = uv[0].v.s.bytes;
+
+	s->fd = open(fpath, O_RDONLY);
+	if (s->fd == -1) {
+		if (errno == ENOENT || errno == EPERM) {
+			mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
+			    MDR_ERR_FAIL, "no such file");
+		} else {
+			xlog_strerror(LOG_ERR, errno, "%s: open: %s",
+			    __func__, fpath);
+			mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
+			    MDR_ERR_BEFAIL, "backend failed");
+		}
+		return;
+	}
+	if (flock(s->fd, LOCK_EX|LOCK_NB) == -1) {
+		if (errno == EWOULDBLOCK) {
+			mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
+			    MDR_ERR_FAIL, "file is busy");
+			close(s->fd);
+			return;
+		} else {
+			xlog_strerror(LOG_ERR, errno, "%s: flock", __func__);
+			mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
+			    MDR_ERR_BEFAIL, "backend failed");
+			close(s->fd);
+			return;
+		}
+	}
+	if (fstat(s->fd, &st) == -1) {
+		xlog_strerror(LOG_ERR, errno, "%s: fstat", __func__);
+		mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
+		    MDR_ERR_BEFAIL, "backend failed");
+		close(s->fd);
+		return;
+	}
+	s->fsize = st.st_size;
+
+	pmdr_init(&pm, pbuf, sizeof(pbuf), MDR_FNONE);
+	pv[0].type = MDR_U64;
+	pv[0].v.u64 = st.st_size;
+	if (pmdr_pack(&pm, mdr_msg_fileserve_get_ok, pv,
+	    PMDRVECLEN(pv)) == MDR_FAIL)
+		err(1, "pmdr_pack");
+	if (mdrd_beout(mrh->session, MDRD_BEOUT_FNONE, &pm) == -1) {
+		xlog_strerror(LOG_ERR, errno, "%s: mdrd_beout", __func__);
+		close(s->fd);
+		return;
+	}
+	TAILQ_INSERT_TAIL(&active_gets, s, entry);
+	s->linked = 1;
+	s->op = OP_GET;
 }
 
 static void
@@ -135,9 +215,72 @@ put(struct mdrd_recvhdl *mrh)
 		close(s->fd);
 		return;
 	}
-	TAILQ_INSERT_TAIL(&busy_sessions, s, entry);
-	s->linked = 1;
 	s->op = OP_PUT;
+}
+
+static void
+end_get(struct session *s)
+{
+	close(s->fd);
+	s->linked = 0;
+	s->op = OP_NONE;
+	TAILQ_REMOVE(&active_gets, s, entry);
+}
+
+static int
+do_sends()
+{
+	struct session  *s, *tmp;
+	struct pmdr      pm;
+	struct pmdr_vec  pv[1];
+	ssize_t          r;
+	char             buf[12288];
+	char             pbuf[mdr_spec_base_sz(mdr_msg_fileserve_bytes, 12288)];
+	int              more = 0;
+
+	TAILQ_FOREACH_SAFE(s, &active_gets, entry, tmp) {
+again:
+		r = read(s->fd, buf, MIN(sizeof(buf), s->fsize));
+		if (r == -1) {
+			if (errno == EINTR)
+				goto again;
+			xlog_strerror(LOG_ERR, errno, "%s: read", __func__);
+			mdrd_beout_error(s->besess, MDRD_BEOUT_FNONE,
+			    MDR_ERR_BEFAIL, "backend failed");
+			end_get(s);
+			continue;
+		}
+		if (r == 0) {
+			if (s->fsize > 0) {
+				xlog(LOG_ERR, NULL, "%s: file truncated while "
+				    "sending", __func__);
+				mdrd_beout_error(s->besess, MDRD_BEOUT_FNONE,
+				    MDR_ERR_BEFAIL,
+				    "file truncated while sending");
+			}
+			end_get(s);
+			xlog(LOG_NOTICE, NULL, "%s: send complete", __func__);
+			continue;
+		}
+
+		pmdr_init(&pm, pbuf, sizeof(pbuf), MDR_FNONE);
+		pv[0].type = MDR_B;
+		pv[0].v.b.bytes = buf;
+		pv[0].v.b.sz = r;
+		if (pmdr_pack(&pm, mdr_msg_fileserve_bytes, pv,
+		    PMDRVECLEN(pv)) == MDR_FAIL)
+			err(1, "pmdr_pack");
+
+		if (mdrd_beout(s->besess, MDRD_BEOUT_FNONE, &pm) == -1) {
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: mdrd_beout", __func__);
+			end_get(s);
+			continue;
+		}
+		s->fsize -= r;
+		more = 1;
+	}
+	return more;
 }
 
 static void
@@ -150,9 +293,9 @@ bytes(struct mdrd_recvhdl *mrh)
 	size_t           rem;
 	off_t            offset;
 
-	if (s->op == OP_NONE) {
+	if (s->op != OP_PUT) {
 		mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE, MDR_ERR_FAIL,
-		    "no operation in progress");
+		    "no put in progress");
 		return;
 	}
 
@@ -165,47 +308,39 @@ bytes(struct mdrd_recvhdl *mrh)
 	}
 	p = uv[0].v.b.bytes;
 	rem = uv[0].v.b.sz;
-
-	if (s->op == OP_PUT) {
 again:
-		r = write(s->fd, p, rem);
-		if (r == -1) {
-			xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
-			mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
-			    MDR_ERR_BEFAIL, "backend failed");
-			goto fail;
-		} else if (r < rem) {
-			p += r;
-			rem -= r;
-			goto again;
-		}
+	r = write(s->fd, p, rem);
+	if (r == -1) {
+		xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
+		mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
+		    MDR_ERR_BEFAIL, "backend failed");
+		goto fail;
+	} else if (r < rem) {
+		p += r;
+		rem -= r;
+		goto again;
 	}
+
 	if ((offset = lseek(s->fd, 0, SEEK_CUR)) == -1) {
 		xlog_strerror(LOG_ERR, errno, "%s: lseek", __func__);
 		mdrd_beout_error(mrh->session, MDRD_BEOUT_FNONE,
 		    MDR_ERR_BEFAIL, "backend failed");
 		goto fail;
 	}
+
 	if (offset >= s->fsize) {
 		s->op = OP_NONE;
 		xlog(LOG_NOTICE, NULL, "%s: upload complete (sz=%" PRIu64 ")",
 		    __func__, s->fsize);
 		close(s->fd);
-		TAILQ_REMOVE(&busy_sessions, s, entry);
-		s->linked = 0;
 		if (mdrd_beout_ok(mrh->session, MDRD_BEOUT_FNONE) == -1) {
 			xlog_strerror(LOG_ERR, errno, "%s: mdrd_beout_ok", __func__);
 			return;
 		}
-	} else {
-		/* OP_GET */
-		// TODO:
 	}
 	return;
 fail:
 	s->op = OP_NONE;
-	TAILQ_REMOVE(&busy_sessions, s, entry);
-	s->linked = 0;
 	close(s->fd);
 }
 
@@ -218,6 +353,7 @@ process_messages()
 	char                 subject[LINE_MAX];
 	struct mdrd_recvhdl  mrh;
 	struct session      *s;
+	int                  timeout_ms = 100;
 	char                 buf[mdr_spec_base_sz(mdr_msg_mdrd_bein,
 	    16384    /* Max payload size */
 	    + 4096   /* Max cert size */
@@ -267,10 +403,12 @@ process_messages()
 	//mrh.backoff_cb = &echo_backoff_cb;
 	//mrh.resume_cb = &echo_resume_cb;
 	for (;;) {
-		if ((r = mdrd_recv(&mrh, 5000)) == MDR_FAIL) {
+		if ((r = mdrd_recv(&mrh, timeout_ms)) == MDR_FAIL) {
 			if (errno == ETIMEDOUT) {
-				xlog(LOG_NOTICE, NULL, "no message received, "
-				    "performing routine tasks...");
+				if (do_sends())
+					timeout_ms = 0;
+				else
+					timeout_ms = 100;
 				continue;
 			}
 
@@ -284,6 +422,11 @@ process_messages()
 			xlog(LOG_NOTICE, NULL, "mdrd closed stdin, exiting");
 			break;
 		}
+
+		if (do_sends())
+			timeout_ms = 0;
+		else
+			timeout_ms = 100;
 
 		if ((r = getnameinfo((struct sockaddr *)&mrh.session->peer,
 		    mrh.session->peer_len, hbuf, sizeof(hbuf), sbuf,
@@ -348,10 +491,13 @@ process_messages()
 			}
 			bzero(s, sizeof(struct session));
 			mdrd_besession_set_data(mrh.session, s, free_session);
-			s->id = mrh.session->id;
+			s->besess = mrh.session;
 		}
 
 		switch (umdr_dcv(mrh.msg)) {
+		case MDR_DCV_FILESERVE_GET:
+			get(&mrh);
+			break;
 		case MDR_DCV_FILESERVE_PUT:
 			put(&mrh);
 			break;

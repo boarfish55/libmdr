@@ -26,6 +26,7 @@
 int insecure = 0;
 int overwrite = 0;
 int rcvbuf = 0;
+int get_delay = 0;
 
 static void
 usage()
@@ -65,6 +66,88 @@ mrecv(BIO *b, char *buf, size_t buf_sz)
         if ((r = mdr_buf_from_BIO(b, buf, buf_sz)) < 1)
 		ssl_err();
 	return r;
+}
+
+static void
+get(BIO *b, const char *src, const char *dst)
+{
+	int              fd, r;
+	struct pmdr      pm;
+	struct pmdr_vec  pv[1];
+	char             pbuf[16384];
+	struct umdr      um;
+	struct umdr_vec  uv[3];
+	char             ubuf[16384];
+	off_t            fsize;
+	off_t            offset;
+	struct timespec  ts = { get_delay / 1000, (get_delay % 1000) * 1000000};
+
+	fd = open(dst, O_CREAT|O_WRONLY|O_TRUNC, 0666);
+	if (fd == -1)
+		err(1, "open");
+
+	pmdr_init(&pm, pbuf, sizeof(pbuf), MDR_FNONE);
+	pv[0].type = MDR_S;
+	pv[0].v.s = src;
+	if (pmdr_pack(&pm, mdr_msg_fileserve_get, pv, PMDRVECLEN(pv))
+	    == MDR_FAIL)
+		err(1, "pmdr_pack");
+	msend(b, &pm);
+
+	r = mrecv(b, ubuf, sizeof(ubuf));
+	if (umdr_init(&um, ubuf, r, MDR_FNONE) == MDR_FAIL)
+		err(1, "umdr_init");
+
+	switch (umdr_dcv(&um)) {
+	case MDR_DCV_FILESERVE_GET_OK:
+		break;
+	case MDR_DCV_MDR_ERROR:
+		if (umdr_unpack(&um, mdr_msg_error,
+		    uv, UMDRVECLEN(uv)) == MDR_FAIL)
+			err(1, "umdr_unpack");
+		errx(1, "%s: %s", __func__, uv[1].v.s.bytes);
+	default:
+		errx(1, "%s: unknown message", __func__);
+	}
+
+	if (umdr_unpack(&um, mdr_msg_fileserve_get_ok,
+	    uv, UMDRVECLEN(uv)) == MDR_FAIL)
+		err(1, "umdr_unpack");
+	fsize = uv[0].v.u64;
+
+	if (get_delay > 0)
+		nanosleep(&ts, NULL);
+
+	for (offset = 0; offset < fsize; offset += r) {
+		r = mrecv(b, ubuf, sizeof(ubuf));
+		if (umdr_init(&um, ubuf, r, MDR_FNONE) == MDR_FAIL)
+			err(1, "umdr_init");
+
+		switch (umdr_dcv(&um)) {
+		case MDR_DCV_FILESERVE_BYTES:
+			break;
+		case MDR_DCV_MDR_ERROR:
+			if (umdr_unpack(&um, mdr_msg_error,
+			    uv, UMDRVECLEN(uv)) == MDR_FAIL)
+				err(1, "umdr_unpack");
+			errx(1, "%s: %s", __func__, uv[1].v.s.bytes);
+		default:
+			errx(1, "%s: unknown message", __func__);
+		}
+
+		if (umdr_unpack(&um, mdr_msg_fileserve_bytes,
+		    uv, UMDRVECLEN(uv)) == MDR_FAIL)
+			err(1, "umdr_unpack");
+again:
+		r = write(fd, uv[0].v.b.bytes, uv[0].v.b.sz);
+		if (r == -1) {
+			if (errno == EINTR)
+				goto again;
+			err(1, "write");
+		}
+	}
+
+	close(fd);
 }
 
 static void
@@ -222,6 +305,8 @@ do_tls(int op_put, const char *host, uint16_t port, const char *src,
 
 	if (op_put) {
 		put(b, src, dst);
+	} else {
+		get(b, src, dst);
 	}
 
 	BIO_free_all(b);
@@ -240,7 +325,7 @@ main(int argc, char **argv)
 	int            op_put;
 	uint16_t       port = 9792;
 
-	while ((opt = getopt(argc, argv, "hk:c:C:B:ip:o")) != -1) {
+	while ((opt = getopt(argc, argv, "hk:c:C:B:ip:oD:")) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
@@ -256,6 +341,9 @@ main(int argc, char **argv)
 			break;
 		case 'B':
 			rcvbuf = atoi(optarg);
+			break;
+		case 'D':
+			get_delay = atoi(optarg);
 			break;
 		case 'p':
 			port = atoi(optarg);

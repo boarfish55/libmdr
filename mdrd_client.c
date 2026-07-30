@@ -930,8 +930,8 @@ backend_msg_in_cb(int fd)
 	return 1;
 fail:
 	/*
-	 * We completely shutdown when getting we can't properly decode
-	 * from the backend because chances are we may not be able to
+	 * We completely shutdown when getting something we can't properly
+	 * decode from the backend because chances are we may not be able to
 	 * recover.
 	 */
 	tlsev_shutdown(&listener);

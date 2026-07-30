@@ -142,6 +142,7 @@ EOF
 
 ulimit -c unlimited
 cd $server_basedir
+dd if=/dev/zero of=zeroes bs=1k count=100000
 $MDRD -c $server_basedir/mdrd.conf
 
 echo -n "Press any key to terminate daemon..."
