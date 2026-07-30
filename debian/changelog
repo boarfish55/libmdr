@@ -1,3 +1,9 @@
+libmdr (0.10.0-2) unstable; urgency=medium
+
+  * Updated symbols
+
+ -- Pascal Lalonde <plalonde@overnet.ca>  Thu, 30 Jul 2026 15:56:17 -0400
+
 libmdr (0.10.0-1) unstable; urgency=medium
 
   * Implement a message queue per client for incoming messages. Messages are
