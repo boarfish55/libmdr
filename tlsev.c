@@ -1356,8 +1356,8 @@ tlsev_poll(struct tlsev_listener *l)
 				break;
 			l->counters.session_timeouts++;
 			xlog(LOG_NOTICE, NULL, "timeout reached for "
-			    "fd %d after %lds; closing socket", t->fd,
-			    now.tv_sec - t->last_used_at.tv_sec);
+			    "fd %d after %llds; closing socket", t->fd,
+			    (long long)(now.tv_sec - t->last_used_at.tv_sec));
 			tlsev_close(t);
 			t = idxdllist_last(&l->tlsev_store);
 		}
