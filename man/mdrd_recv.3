@@ -97,10 +97,14 @@ If
 .Fa mrh\->close_cb
 is not
 .Dv NULL ,
-it is first invoked with the session identifier, giving the back-end a
-chance to discard per-session state of its own; its return value is
-ignored.
-The corresponding session is then freed automatically before
+it is first invoked with a pointer to the
+.Vt struct mdrd_besession
+being closed
+.Pq or Dv NULL if mdrd no longer tracks the session ,
+giving the back-end a chance to discard per-session state of its own;
+its return value is ignored.
+The pointer must not be retained past the call: the corresponding
+session is freed automatically before
 .Fn mdrd_recv
 returns; the back-end need not respond.
 The function loops internally and continues reading until a
@@ -124,9 +128,13 @@ If
 .Fa mrh\->backoff_cb
 is not
 .Dv NULL ,
-it is invoked with the session identifier; a return of \-1 causes the
-session to be freed as for
+it is invoked with a pointer to the
+.Vt struct mdrd_besession
+.Pq or Dv NULL if mdrd no longer tracks the session ;
+a return of \-1 causes the session to be freed as for
 .Dv MDR_DCV_MDRD_BECLOSE .
+Unlike the close callbacks, the session is not freed on a return of 0,
+so the back-end may keep the pointer to resume the transfer later.
 If no callback is set, the message is logged and otherwise ignored.
 The loop continues reading in all cases.
 Honoring the backoff is cooperative: mdrd does not enforce it, and a

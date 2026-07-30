@@ -43,32 +43,28 @@ enum op_type {
 };
 
 struct session {
-	uint64_t          id;
-	enum op_type      op;
-	int               fd;
-	uint64_t          fsize;
-	RB_ENTRY(session) entry;
+	uint64_t             id;
+	enum op_type         op;
+	int                  fd;
+	uint64_t             fsize;
+	int                  linked;
+	TAILQ_ENTRY(session) entry;
 };
-RB_HEAD(session_tree, session) busy_session_tree;
-
-static int
-session_cmp(struct session *s1, struct session *s2)
-{
-	if (s1->id < s2->id)
-		return -1;
-	if (s1->id > s2->id)
-		return 1;
-	return 0;
-}
-
-RB_PROTOTYPE(session_tree, session, entry, session_cmp);
-RB_GENERATE(session_tree, session, entry, session_cmp);
+TAILQ_HEAD(session_list, session) busy_sessions =
+    TAILQ_HEAD_INITIALIZER(busy_sessions);
 
 static void
 free_session(void *data)
 {
 	struct session *s = (struct session *)data;
-	RB_REMOVE(session_tree, &busy_session_tree, s);
+	/*
+	 * A session still linked here died mid-transfer (client gone, or
+	 * teardown): its fd is still open. Close it and unlink.
+	 */
+	if (s->linked) {
+		close(s->fd);
+		TAILQ_REMOVE(&busy_sessions, s, entry);
+	}
 	free(data);
 }
 
@@ -139,7 +135,8 @@ put(struct mdrd_recvhdl *mrh)
 		close(s->fd);
 		return;
 	}
-	RB_INSERT(session_tree, &busy_session_tree, s);
+	TAILQ_INSERT_TAIL(&busy_sessions, s, entry);
+	s->linked = 1;
 	s->op = OP_PUT;
 }
 
@@ -194,7 +191,8 @@ again:
 		xlog(LOG_NOTICE, NULL, "%s: upload complete (sz=%" PRIu64 ")",
 		    __func__, s->fsize);
 		close(s->fd);
-		RB_REMOVE(session_tree, &busy_session_tree, s);
+		TAILQ_REMOVE(&busy_sessions, s, entry);
+		s->linked = 0;
 		if (mdrd_beout_ok(mrh->session, MDRD_BEOUT_FNONE) == -1) {
 			xlog_strerror(LOG_ERR, errno, "%s: mdrd_beout_ok", __func__);
 			return;
@@ -206,7 +204,8 @@ again:
 	return;
 fail:
 	s->op = OP_NONE;
-	RB_REMOVE(session_tree, &busy_session_tree, s);
+	TAILQ_REMOVE(&busy_sessions, s, entry);
+	s->linked = 0;
 	close(s->fd);
 }
 

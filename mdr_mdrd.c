@@ -323,7 +323,7 @@ mdrd_recv(struct mdrd_recvhdl *mrh, int timeout_ms)
 	struct pollfd          pfd;
 	struct timespec        start;
 
-	int                    (*cb)(uint64_t);
+	int                    (*cb)(struct mdrd_besession *) = NULL;
 
 	if (!sessions_initialized) {
 		idxdllist_init(&sessions, &session_cmp);
@@ -484,7 +484,7 @@ again:
 	case MDR_DCV_MDRD_BECLOSE:
 	case MDR_DCV_MDRD_BESESSERR:
 		if (cb != NULL)
-			cb(id);
+			cb(sess);
 		clear_session(mrh, sess);
 		goto again;
 	case MDR_DCV_MDRD_BEBACKOFF:
@@ -497,7 +497,7 @@ again:
 			    (umdr_dcv(&um) == MDR_DCV_MDRD_BEBACKOFF)
 			    ? "backoff"
 			    : "resume", id);
-		else if (cb(id) == -1)
+		else if (cb(sess) == -1)
 			clear_session(mrh, sess);
 		goto again;
 	}

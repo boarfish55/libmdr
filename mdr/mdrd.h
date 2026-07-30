@@ -19,6 +19,8 @@
 
 __BEGIN_DECLS
 
+struct mdrd_besession;
+
 struct mdrd_recvhdl
 {
 	/*
@@ -26,10 +28,10 @@ struct mdrd_recvhdl
 	 */
 	void                  *buf;
 	size_t                 bufsz;
-	int                    (*close_cb)(uint64_t);
-	int                    (*session_err_cb)(uint64_t);
-	int                    (*backoff_cb)(uint64_t);
-	int                    (*resume_cb)(uint64_t);
+	int                    (*close_cb)(struct mdrd_besession *);
+	int                    (*session_err_cb)(struct mdrd_besession *);
+	int                    (*backoff_cb)(struct mdrd_besession *);
+	int                    (*resume_cb)(struct mdrd_besession *);
 
 	/*
 	 * We need the umdr_vec here so the message doesn't
