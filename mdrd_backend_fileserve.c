@@ -192,7 +192,7 @@ again:
 	if (offset >= s->fsize) {
 		s->op = OP_NONE;
 		xlog(LOG_NOTICE, NULL, "%s: upload complete (sz=%" PRIu64 ")",
-		    __func__);
+		    __func__, s->fsize);
 		close(s->fd);
 		RB_REMOVE(session_tree, &busy_session_tree, s);
 		if (mdrd_beout_ok(mrh->session, MDRD_BEOUT_FNONE) == -1) {
@@ -206,6 +206,7 @@ again:
 	return;
 fail:
 	s->op = OP_NONE;
+	RB_REMOVE(session_tree, &busy_session_tree, s);
 	close(s->fd);
 }
 
@@ -359,7 +360,7 @@ process_messages()
 			bytes(&mrh);
 			break;
 		default:
-			xlog(LOG_ERR, NULL, "%s: message not supported (%x)",
+			xlog(LOG_ERR, NULL, "%s: message not supported (%" PRIx64 ")",
 			    __func__, umdr_dcv(mrh.msg));
 		}
 	}

@@ -10,6 +10,20 @@
 #include <stdint.h>
 #include <syslog.h>
 
+/*
+ * printf-style format checking. __printflike comes from <sys/cdefs.h>
+ * on the BSDs and from libbsd on Linux; fall back to the raw attribute
+ * on other GCC/Clang, or to nothing where it isn't understood.
+ */
+#ifndef __printflike
+#if defined(__GNUC__) || defined(__clang__)
+#define __printflike(fmtarg, firstvararg) \
+	__attribute__((__format__(__printf__, fmtarg, firstvararg)))
+#else
+#define __printflike(fmtarg, firstvararg)
+#endif
+#endif
+
 __BEGIN_DECLS
 
 enum xerr_space {
@@ -107,9 +121,9 @@ int  xerr_is(const struct xerr *, int, int);
 int  xlog_init(const char *, const char *, const char *, int);
 int  xlog_init2(const char *, int, const char *, const char *, int);
 
-void xlog_dbg(xlog_mask_t, const char *, ...);
-void xlog(int, const struct xerr *, const char *, ...);
-void xlog_strerror(int, int, const char *, ...);
+void xlog_dbg(xlog_mask_t, const char *, ...) __printflike(2, 3);
+void xlog(int, const struct xerr *, const char *, ...) __printflike(3, 4);
+void xlog_strerror(int, int, const char *, ...) __printflike(3, 4);
 void xerr_print(const struct xerr *);
 int  xerr_push(struct xerr *, const char *);
 #define XERR_PREPENDFN(e) xerr_push(e, __func__)

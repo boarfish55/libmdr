@@ -212,6 +212,9 @@ xerr_is(const struct xerr *e, int code, int subcode)
 }
 
 static void
+xlog_fprintf(const char *fmt, ...) __printflike(1, 2);
+
+static void
 xlog_fprintf(const char *fmt, ...)
 {
 	va_list   ap;
