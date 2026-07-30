@@ -22,6 +22,8 @@ if [ -z "$MDRD" ]; then
 	MDRD=$(realpath mdrd)
 fi
 
+MDRFSERVE=$(realpath mdrfserve)
+
 uid=`whoami`
 
 fail()
@@ -144,6 +146,17 @@ ulimit -c unlimited
 cd $server_basedir
 dd if=/dev/zero of=zeroes bs=1k count=100000
 $MDRD -c $server_basedir/mdrd.conf
+for i in 1 2 3 4 5; do
+	nc -vz localhost 9792 >/dev/null 2>&1 && break
+	sleep 1
+done
+echo "* mdrd running with pid `cat $server_basedir/mdrd.pid`"
 
-echo -n "Press any key to terminate daemon..."
-read PAUSE
+cd $client_basedir
+$MDRFSERVE -D 50 -k key.pem -c cert.pem -C ../ca/root.pem \
+	localhost:zeroes zeroes
+
+dd if=/dev/zero of=zeroes2 bs=1k count=10000
+$MDRFSERVE -k key.pem -c cert.pem -C ../ca/root.pem \
+	zeroes2 localhost:zeroes2
+

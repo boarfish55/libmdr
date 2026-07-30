@@ -489,7 +489,6 @@ again:
 		goto again;
 	case MDR_DCV_MDRD_BEBACKOFF:
 	case MDR_DCV_MDRD_BERESUME:
-		// TODO: counter
 		if (cb == NULL)
 			xlog(LOG_NOTICE, NULL, "%s: received %s message "
 			    "for client id %" PRIu64 ", but no callback set",

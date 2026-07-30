@@ -48,6 +48,7 @@ struct session {
 	enum op_type           op;
 	int                    fd;
 	uint64_t               fsize;
+	int                    backoff;
 	int                    linked;
 	TAILQ_ENTRY(session)   entry;
 };
@@ -239,6 +240,8 @@ do_sends()
 	int              more = 0;
 
 	TAILQ_FOREACH_SAFE(s, &active_gets, entry, tmp) {
+		if (s->backoff)
+			continue;
 again:
 		r = read(s->fd, buf, MIN(sizeof(buf), s->fsize));
 		if (r == -1) {
@@ -344,6 +347,26 @@ fail:
 	close(s->fd);
 }
 
+static int
+backoff_cb(struct mdrd_besession *bs)
+{
+	if (bs == NULL)
+		return 0;
+
+	((struct session *)bs->data)->backoff = 1;
+	return 0;
+}
+
+static int
+resume_cb(struct mdrd_besession *bs)
+{
+	if (bs == NULL)
+		return 0;
+
+	((struct session *)bs->data)->backoff = 0;
+	return 0;
+}
+
 static void
 process_messages()
 {
@@ -397,11 +420,8 @@ process_messages()
 	bzero(&mrh, sizeof(mrh));
 	mrh.buf = buf;
 	mrh.bufsz = sizeof(buf);
-	// TODO
-	//mrh.close_cb = &echo_close_cb;
-	//mrh.session_err_cb = &echo_close_cb;
-	//mrh.backoff_cb = &echo_backoff_cb;
-	//mrh.resume_cb = &echo_resume_cb;
+	mrh.backoff_cb = &backoff_cb;
+	mrh.resume_cb = &resume_cb;
 	for (;;) {
 		if ((r = mdrd_recv(&mrh, timeout_ms)) == MDR_FAIL) {
 			if (errno == ETIMEDOUT) {

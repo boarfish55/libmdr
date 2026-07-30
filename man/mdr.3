@@ -685,21 +685,78 @@ at a time, returning a positive value only once an entire message has
 been assembled:
 .Bl -tag -width "mdr_buf_from_BIO"
 .It Fn mdr_fill
-The general form: a user-supplied callback supplies bytes.
+The general form.
+A user-supplied callback supplies bytes into the buffer as they are
+needed, and a caller-owned
+.Fa offset
+cursor tracks how much of the current message has been assembled so
+far.
+The callback follows the
+.Xr read 2
+convention: it returns the number of bytes read, 0 at end of stream, or
+\-1 on error with
+.Va errno
+set.
 .It Fn mdr_buf_from_fd
-Convenience wrapper that reads from a file descriptor.
+Convenience wrapper that reads a single message from a file descriptor.
 .It Fn mdr_buf_from_BIO
-Convenience wrapper that reads from an OpenSSL or LibreSSL
+Convenience wrapper that reads a single message from an OpenSSL or
+LibreSSL
 .Vt BIO ,
 suitable for use with the memory-backed BIOs maintained by
 .Xr tlsev 3 .
 .El
 .Pp
-Each of these returns a partial-progress sentinel
-.Pq Er EAGAIN
-when more input is needed, and the full byte count of an assembled
-message when one is ready to be passed to
-.Fn umdr_init .
+.Fn mdr_fill
+returns the full byte count of an assembled message once one is ready
+to be passed to
+.Fn umdr_init ,
+0 at end of stream, or
+.Dv MDR_FAIL
+with
+.Va errno
+set to
+.Er EAGAIN
+when it holds only a partial message and needs more input.
+On
+.Er EAGAIN
+the caller must preserve both the buffer and the
+.Fa offset
+cursor and call again when more input can be obtained; this makes
+.Fn mdr_fill
+suitable for a non-blocking, event-driven caller that owns the retry
+loop.
+.Pp
+The
+.Fn mdr_buf_from_fd
+and
+.Fn mdr_buf_from_BIO
+wrappers instead loop internally until a whole message has been
+assembled, returning its full byte count, 0 at end of stream, or
+.Dv MDR_FAIL
+on error.
+They keep their own
+.Fa offset
+and never surface the
+.Er EAGAIN
+partial-progress sentinel to the caller.
+.Pp
+Because they loop until a full message arrives, both
+.Fn mdr_buf_from_fd
+and
+.Fn mdr_buf_from_BIO
+.Sy must
+be called on a blocking
+.Fa fd
+or
+.Vt BIO .
+On a non-blocking descriptor the underlying read returns
+.Er EAGAIN
+with no data available, which the wrapper cannot tell apart from an
+ordinary short read and retries immediately, spinning indefinitely.
+Use
+.Fn mdr_fill
+directly for non-blocking input.
 .Sh SPEC REGISTRY
 Messages are looked up by
 .Sy DCV

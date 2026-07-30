@@ -72,6 +72,10 @@ struct listener_counters {
 	uint64_t              messages_in;
 	uint64_t              messages_in_rejected;
 	uint64_t              messages_out;
+	uint64_t              client_holds;
+	uint64_t              client_unholds;
+	uint64_t              backend_backoffs;
+	uint64_t              backend_resumes;
 	struct tlsev_counters tlsev;
 };
 

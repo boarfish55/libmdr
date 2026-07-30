@@ -756,6 +756,10 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		listener_counters.messages_in = 0;
 		listener_counters.messages_in_rejected = 0;
 		listener_counters.messages_out = 0;
+		listener_counters.client_holds = 0;
+		listener_counters.client_unholds = 0;
+		listener_counters.backend_backoffs = 0;
+		listener_counters.backend_resumes = 0;
 
 		memcpy(&next_counter_update, &now, sizeof(now));
 		next_counter_update.tv_sec += 1;
@@ -1048,6 +1052,11 @@ read_counters()
 		printf("  messages_in_rejected: %" PRIu64 "\n",
 		    c.messages_in_rejected);
 		printf("  messages_out: %" PRIu64 "\n", c.messages_out);
+		printf("  client_holds: %" PRIu64 "\n", c.client_holds);
+		printf("  client_unholds: %" PRIu64 "\n", c.client_unholds);
+		printf("  backend_backoffs: %" PRIu64 "\n", c.backend_backoffs);
+		printf("  backend_resumes: %" PRIu64 "\n", c.backend_resumes);
+
 		printf("  raw_bytes_in: %" PRIu64 "\n", c.tlsev.raw_bytes_in);
 		printf("  raw_bytes_out: %" PRIu64 "\n", c.tlsev.raw_bytes_out);
 		printf("  ssl_bytes_in: %" PRIu64 "\n", c.tlsev.ssl_bytes_in);
@@ -1088,6 +1097,10 @@ read_counters()
 		global.messages_in += c.messages_in;
 		global.messages_in_rejected += c.messages_in_rejected;
 		global.messages_out += c.messages_out;
+		global.client_holds += c.client_holds;
+		global.client_unholds += c.client_unholds;
+		global.backend_backoffs += c.backend_backoffs;
+		global.backend_resumes += c.backend_resumes;
 	}
 	close(fd);
 
@@ -1097,6 +1110,11 @@ read_counters()
 	printf("  messages_in_rejected: %" PRIu64 "\n",
 	    global.messages_in_rejected);
 	printf("  messages_out: %" PRIu64 "\n", global.messages_out);
+	printf("  client_holds: %" PRIu64 "\n", global.client_holds);
+	printf("  client_unholds: %" PRIu64 "\n", global.client_unholds);
+	printf("  backend_backoffs: %" PRIu64 "\n", global.backend_backoffs);
+	printf("  backend_resumes: %" PRIu64 "\n", global.backend_resumes);
+
 	printf("  raw_bytes_in: %" PRIu64 "\n", global.tlsev.raw_bytes_in);
 	printf("  raw_bytes_out: %" PRIu64 "\n", global.tlsev.raw_bytes_out);
 	printf("  ssl_bytes_in: %" PRIu64 "\n", global.tlsev.ssl_bytes_in);

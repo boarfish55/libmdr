@@ -322,6 +322,7 @@ client_dequeue_msg(struct client *c, struct client_msg *msg)
 			tlsev_drain(c->t);
 			return;
 		}
+		listener_counters.client_unholds++;
 		xlog(LOG_DEBUG, NULL, "%s: reenabling reads for "
 		    "client %" PRIu64, __func__, tlsev_id(c->t));
 	}
@@ -408,9 +409,10 @@ client_add_bytes(struct client *c, const char *buf, size_t n,
 	if (c->msgq_bytes > mdrd_conf.max_queued_bytes && !tlsev_held(c->t)) {
 		if (tlsev_hold(c->t, 1) == -1)
 			return XERRF(e, XLOG_ERRNO, errno, "tlsev_hold");
-		// TODO: counter
-		xlog(LOG_NOTICE, NULL, "%s: client %" PRIu64 " reached queued "
-		    "bytes limit (%" PRIu64 "); disabling reads", __func__,
+		listener_counters.client_holds++;
+		xlog(LOG_NOTICE, NULL, "%s: client %" PRIu64 " reached "
+		    "incoming queued bytes limit (%" PRIu64 "); "
+		    "disabling reads", __func__,
 		    tlsev_id(c->t), mdrd_conf.max_queued_bytes);
 	}
 
@@ -920,11 +922,13 @@ backend_msg_in_cb(int fd)
 		 * On enqueue failure, leave backed_off unset so the next
 		 * message retries the backoff.
 		 */
-		if (enqueue_be_ctrl_msg(&reply) == -1)
+		if (enqueue_be_ctrl_msg(&reply) == -1) {
 			xlog_strerror(LOG_ERR, errno,
 			    "%s: enqueue_be_ctrl_msg", __func__);
-		else
+		} else {
 			c->backed_off = 1;
+			listener_counters.backend_backoffs++;
+		}
 	}
 
 	return 1;
@@ -971,6 +975,7 @@ client_outbuf_drained_cb(struct tlsev *t, void *data)
 	}
 
 	c->backed_off = 0;
+	listener_counters.backend_resumes++;
 	xlog(LOG_DEBUG, NULL, "%s: resuming beouts for client %" PRIu64,
 	    __func__, tlsev_id(t));
 	return;
