@@ -123,6 +123,18 @@ Each block additionally carries the per-listener
 .Xr tlsev 3
 counters, which are described in
 .Xr tlsev_dump_counters 3 .
+.Pp
+A sustained rise in
+.Va client_holds
+or
+.Va backend_backoffs
+alongside the
+.Xr tlsev 3
+.Va session_timeouts
+counter indicates clients being throttled and then reaped under
+back-pressure: the back-end is not keeping up.
+The intended response is to optimize or parallelize the back-end, not
+to raise the caps.
 .Sh SIGNALS
 .Bl -tag -width "SIGTERM"
 .It Dv SIGTERM , Dv SIGINT

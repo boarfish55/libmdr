@@ -114,10 +114,14 @@ Outbound, when the bytes buffered for a slow-reading client exceed the
 cap, the back-end is asked to stop responding for that session and
 notified again once the buffer drains; see
 .Xr mdrd_recv 3 .
+Honoring the outbound cap is cooperative:
+.Nm mdrd
+does not enforce it, so a back-end that keeps responding past the
+request will grow this buffer past the cap.
 Must be at least twice
 .Sy max_payload_size .
-Worst-case buffer memory for client traffic in a prefork process is
-roughly
+Assuming back-ends honor the outbound request, worst-case buffer memory
+for client traffic in a prefork process is roughly
 .Sy max_clients
 \(mu 2 \(mu
 .Sy max_queued_bytes .

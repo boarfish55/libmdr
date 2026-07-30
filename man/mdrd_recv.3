@@ -91,6 +91,23 @@ A new session is created on first contact;
 is set to 1 the first time the back-end sees a given session.
 .Fa mrh\->msg
 points at the client's application-level message.
+The client's message is forwarded intact, so any
+.Sy stream_id
+the client set travels with it and can be read from
+.Fa mrh\->msg
+with
+.Xr umdr_stream_id 3 .
+mdrd itself is agnostic to it: it neither inspects nor acts on the
+.Sy stream_id ,
+and back-pressure is always applied to the whole session
+.Pq see Dv MDR_DCV_MDRD_BEBACKOFF ,
+never to an individual stream.
+A back-end that wants to run several client operations concurrently
+over one session is therefore responsible for demultiplexing them by
+.Sy stream_id
+and for echoing it onto each reply with
+.Xr pmdr_set_stream_id 3
+so the client can correlate responses.
 .It Dv MDR_DCV_MDRD_BECLOSE
 mdrd reports the client has closed.
 If

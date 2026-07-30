@@ -29,3 +29,4 @@ debian/.debhelper/
 debian/debhelper-build-stamp
 debian/*.log
 debian/*.substvars
+testdata/
