@@ -1,6 +1,6 @@
 CC = cc
 EXTRA_CFLAGS ?=
-VERSION = 0.10.1
+VERSION = 0.11.0
 VERSION_MAJOR = $(shell echo ${VERSION} | cut -d. -f 1)
 DEPDIR = .deps
 
