@@ -7,6 +7,7 @@ libflatconf.so.0 libmdr0 #MINVER#
  flatconf_yynerrs@Base 0.9.1
  flatconf_yyval@Base 0.9.1
 libmdr.so.0 libmdr0 #MINVER#
+ clock_gettime_x@Base 0.11.0
  close_x@Base 0.7.0
  daemonize@Base 0.7.0
  drop_privileges@Base 0.7.0
@@ -99,6 +100,8 @@ libmdr.so.0 libmdr0 #MINVER#
  pmdr_tell@Base 0.7.0
  pmdr_trace_id@Base 0.7.0
  pmdr_variant@Base 0.7.0
+ preadall@Base 0.11.0
+ pwriteall@Base 0.11.0
  readall@Base 0.7.0
  spawn@Base 0.7.0
  spawnproc_close@Base 0.7.0
@@ -168,6 +171,7 @@ libmdr.so.0 libmdr0 #MINVER#
  xerr_is@Base 0.7.0
  xerr_print@Base 0.7.0
  xerr_push@Base 0.8.5
+ xerr_strfmt@Base 0.11.0
  xerrf@Base 0.7.0
  xerrz@Base 0.7.0
  xlog@Base 0.7.0
