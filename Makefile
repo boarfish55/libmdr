@@ -1,6 +1,6 @@
 CC = cc
 EXTRA_CFLAGS =
-VERSION = 0.11.0
+VERSION = 0.11.1
 VERSION_MAJOR != echo ${VERSION} | cut -d. -f 1
 CFLAGS = -Wall -Wmissing-prototypes -g ${EXTRA_CFLAGS}
 INCLUDES = -I.
