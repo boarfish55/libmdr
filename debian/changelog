@@ -1,3 +1,12 @@
+libmdr (0.11.0-1) unstable; urgency=medium
+
+  * BSD errors/warnings fixes
+  * Add sample backend code to docs
+  * Added clock_gettime_x/preadall/pwriteall convenience functions
+  * Added xerr_strfmt to format xerr without printing/logging
+
+ -- Pascal Lalonde <plalonde@overnet.ca>  Fri, 31 Jul 2026 14:21:42 -0400
+
 libmdr (0.10.0-2) unstable; urgency=medium
 
   * Updated symbols
