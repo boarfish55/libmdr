@@ -1,6 +1,6 @@
 CC = cc
 EXTRA_CFLAGS =
-VERSION = 0.10.0
+VERSION = 0.11.0
 VERSION_MAJOR != echo ${VERSION} | cut -d. -f 1
 CFLAGS = -Wall -Wmissing-prototypes -g ${EXTRA_CFLAGS}
 INCLUDES = -I.
@@ -19,8 +19,9 @@ MDRD_OBJS = mdrd.o idxheap.o idxdllist.o flatconf.o mdr.o mdr_mdrd.o mdrd_client
 	    tlsev.o util.o xlog.o
 MDRC_OBJS = mdrc.o mdr.o
 MDRFSERVE_OBJS = mdrfserve.o mdr.o
-BE_ECHO_OBJS = mdrd_backend_echo.o mdr.o mdr_mdrd.o xlog.o util.o
-BE_FILESERVE_OBJS = mdrd_backend_fileserve.o mdr.o mdr_mdrd.o xlog.o util.o
+BE_ECHO_OBJS = mdrd_backend_echo.o idxdllist.o mdr.o mdr_mdrd.o xlog.o util.o
+BE_FILESERVE_OBJS = mdrd_backend_fileserve.o idxdllist.o mdr.o mdr_mdrd.o xlog.o \
+		    util.o
 MDR_TESTS_OBJS = mdr_tests.o mdr.o util.o xlog.o
 XLOG_TESTS_OBJS = xlog_tests.o xlog.o
 
