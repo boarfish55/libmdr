@@ -20,7 +20,12 @@
 #include <time.h>
 #include <mdr/xlog.h>
 
-const struct module_dbg_map_entry module_dbg_map[] = {
+/*
+ * Weak so an application can override it with its own strong definition
+ * that maps its module names to debug-mask bits. Without weak linkage the
+ * library's copy binds intra-DSO and the application's map is ignored.
+ */
+const struct module_dbg_map_entry __attribute__((weak)) module_dbg_map[] = {
 	{ "all",       XLOG_ALL },
 	{ "",          0x0000 }
 };
