@@ -1,3 +1,9 @@
+libmdr (0.11.0-2) unstable; urgency=medium
+
+  * symbols
+
+ -- Pascal Lalonde <plalonde@overnet.ca>  Fri, 31 Jul 2026 14:22:26 -0400
+
 libmdr (0.11.0-1) unstable; urgency=medium
 
   * BSD errors/warnings fixes
