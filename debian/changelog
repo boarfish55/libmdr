@@ -1,3 +1,10 @@
+libmdr (0.11.1-1) unstable; urgency=medium
+
+  * Make module_dbg_map weak so applications can override with their own debug module definitions
+  * 0.11.1
+
+ -- Pascal Lalonde <plalonde@overnet.ca>  Fri, 31 Jul 2026 15:39:12 -0400
+
 libmdr (0.11.0-2) unstable; urgency=medium
 
   * symbols
