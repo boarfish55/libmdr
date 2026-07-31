@@ -7,6 +7,7 @@
 #define MDR_XLOG_H
 
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <syslog.h>
 
@@ -125,6 +126,8 @@ void xlog_dbg(xlog_mask_t, const char *, ...) __printflike(2, 3);
 void xlog(int, const struct xerr *, const char *, ...) __printflike(3, 4);
 void xlog_strerror(int, int, const char *, ...) __printflike(3, 4);
 void xerr_print(const struct xerr *);
+int  xerr_strfmt(char *, size_t, const struct xerr *);
+
 int  xerr_push(struct xerr *, const char *);
 #define XERR_PREPENDFN(e) xerr_push(e, __func__)
 #define XERR_PUSH(e) xerr_push(e, __func__)

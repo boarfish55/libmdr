@@ -374,6 +374,12 @@ xerr_print(const struct xerr *e)
 }
 
 int
+xerr_strfmt(char *dst, size_t dst_sz, const struct xerr *e)
+{
+	return xerr_assemble(e, dst, dst_sz, NULL, NULL);
+}
+
+int
 xerr_push(struct xerr *e, const char *fn)
 {
 	if (e == NULL)
