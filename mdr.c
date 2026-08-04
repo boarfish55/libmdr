@@ -963,7 +963,7 @@ mdr_pack_array(struct mdr *m, uint8_t type, int32_t n, void *a)
 	int              i;
 	ptrdiff_t        r;
 	union mdr_num_v  nv;
-	uint64_t         start_offset;
+	uint64_t         start_offset = 0;
 
 	/*
 	 * Callers can pass a negative value for the count of items
@@ -1000,7 +1000,7 @@ mdr_pack_array(struct mdr *m, uint8_t type, int32_t n, void *a)
 		 */
 		if (!mdr_can_fit(m, sizeof(uint64_t)))
 			return MDR_FAIL;
-		*(uint64_t *)m->pos = 0;
+		bzero(m->pos, sizeof(uint64_t));
 		m->pos += sizeof(uint64_t);
 
 		/*
@@ -1205,7 +1205,7 @@ mdr_print(FILE *out, const struct mdr *m)
 	    mdr_size(m) - mdr_hdr_size(mdr_features(m)));
 
 	for (b = m->buf + mdr_hdr_size(mdr_features(m)), i = 0;
-	    b - (char *)m->buf < mdr_size(m);
+	    b - (char *)m->buf < MIN(mdr_size(m), m->buf_sz);
 	    b++, i++) {
 		if (i % 8 == 0)
 			fprintf(out, "\n   ");
@@ -2100,21 +2100,21 @@ pmdr_init(struct pmdr *pm, void *buf, size_t buf_sz, uint32_t features)
 	if (features & MDR_FTAILBYTES) {
 		m->tail_bytes = (uint64_t *)m->pos;
 		m->pos += sizeof(*m->tail_bytes);
-		*m->tail_bytes = 0;
+		bzero(m->tail_bytes, sizeof(uint64_t));
 	} else
 		m->tail_bytes = NULL;
 
 	if (features & MDR_FSTREAMID) {
 		m->stream_id = (uint64_t *)m->pos;
 		m->pos += sizeof(*m->stream_id);
-		*m->stream_id = 0;
+		bzero(m->stream_id, sizeof(uint64_t));
 	} else
 		m->stream_id = NULL;
 
 	if (features & MDR_FACCTID) {
 		m->acct_id = (uint64_t *)m->pos;
 		m->pos += sizeof(*m->acct_id);
-		*m->acct_id = 0;
+		bzero(m->acct_id, sizeof(uint64_t));
 	} else
 		m->acct_id = NULL;
 
@@ -2759,9 +2759,9 @@ umdr_init0(struct umdr *um, const void *buf, size_t buf_sz,
 	m->dcv = (uint64_t *)m->pos;
 	m->pos += sizeof(*m->dcv);
 
-	*m->size = 0;
-	*m->features = 0;
-	*m->dcv = 0;
+	bzero(m->size, sizeof(uint64_t));
+	bzero(m->features, sizeof(uint32_t));
+	bzero(m->dcv, sizeof(uint64_t));
 
 	return mdr_tell(m);
 }
