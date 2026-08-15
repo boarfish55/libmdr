@@ -14,10 +14,28 @@
 
 __BEGIN_DECLS
 
+// TODO: deprecated
 struct mdr_def {
 	uint64_t    dcv;     /* domain/code/variant */
 	const char *label;
 	uint8_t     types[];
+};
+
+#define MDR_DOMAIN_MAX_LENGTH 64
+#define MDR_LABEL_MAX_LENGTH  128
+#define MDR_SPEC_SUFFIX       ".spec"
+
+struct mdr_def_field {
+	uint8_t type;
+	char    label[MDR_LABEL_MAX_LENGTH + 1];
+};
+
+struct mdr_def_long {
+	uint64_t              dcv;     /* domain/code/variant */
+	char                  label[MDR_LABEL_MAX_LENGTH + 1];
+	struct mdr_def_field *fields;
+	int                   field_count;
+	int                   field_cap;
 };
 
 enum mdr_type {
@@ -61,13 +79,18 @@ enum mdr_type {
 	MDR_LAST = 255
 };
 
+struct mdr_spec_field {
+	uint8_t  type;
+	char    *label;
+};
+
 struct mdr_spec {
-	RB_ENTRY(mdr_spec)  entry;
-	char               *label;
-	uint64_t            dcv;
-	size_t              vec_size;
-	size_t              types_count;
-	uint8_t             types[];
+	RB_ENTRY(mdr_spec)     entry;
+	char                  *label;
+	uint64_t               dcv;
+	size_t                 vec_size;
+	size_t                 field_count;
+	struct mdr_spec_field *fields;
 };
 
 union mdr_trace_id {
@@ -265,10 +288,10 @@ struct umdr_vec_ah
 
 struct umdr_rseq_h
 {
-	uint32_t       length;
-	const void    *p;
-	const void    *end;
-	const uint8_t *types;
+	uint32_t                     length;
+	const void                  *p;
+	const void                  *end;
+	const struct mdr_spec_field *fields;
 };
 
 /* Unpacking MDR vector */
@@ -385,6 +408,7 @@ int                    mdr_register_builtin_specs(void);
 const struct mdr_spec *mdr_register_spec(struct mdr_def *);
 const struct mdr_spec *mdr_registry_get(uint64_t);
 void                   mdr_registry_clear(void);
+int                    mdr_load_specs(char *const *, void(*)(const char *));
 
 uint64_t               mdr_spec_base_sz(const struct mdr_spec *, uint64_t);
 size_t                 mdr_spec_vlen(const struct mdr_spec *);

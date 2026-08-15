@@ -19,6 +19,7 @@ mdrd_backend_echo
 flatconf_tests
 xlog_tests
 flatconf.c
+mdr_reg.c
 cov-int/
 debian/*.ex
 debian/tmp/

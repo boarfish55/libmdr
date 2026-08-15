@@ -19,92 +19,11 @@
 
 int verbose = 0;
 
-#define MDR_DCV_MDR_TEST_1 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 1)
-#define MDR_DCV_MDR_TEST_2 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 2)
-#define MDR_DCV_MDR_TEST_3 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 3)
-#define MDR_DCV_MDR_TEST_4 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 4)
-#define MDR_DCV_MDR_TEST_5 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 5)
-#define MDR_DCV_MDR_TEST_6 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 6)
-#define MDR_DCV_MDR_TEST_7 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 7)
-
-struct mdr_def msgdef_test_0 = {
-	MDR_DCV_MDR_TEST,
-	"test.0",
-	{
-		MDR_S,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_0;
-
-struct mdr_def msgdef_test_1 = {
-	MDR_DCV_MDR_TEST_1,
-	"test.1",
-	{
-		MDR_M,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_1;
-
-struct mdr_def msgdef_test_2 = {
-	MDR_DCV_MDR_TEST_2,
-	"test.2",
-	{
-		MDR_B,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_2;
-
-struct mdr_def msgdef_test_3 = {
-	MDR_DCV_MDR_TEST_3,
-	"test.3",
-	{
-		MDR_AU32,
-		MDR_AS,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_3;
-
-struct mdr_def msgdef_test_4 = {
-	MDR_DCV_MDR_TEST_4,
-	"test.4",
-	{
-		MDR_U64,
-		MDR_I8,
-		MDR_U16,
-		MDR_B,
-		MDR_S,
-		MDR_F32,
-		MDR_F64,
-		MDR_S,
-		MDR_AU8,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_4;
-
-struct mdr_def msgdef_test_5 = {
-	MDR_DCV_MDR_TEST_5,
-	"test.5",
-	{
-		MDR_B,
-		MDR_LAST
-	}
-};
-const struct mdr_spec *msg_test_5;
-
-struct mdr_def msgdef_test_6 = {
-	MDR_DCV_MDR_TEST_6,
-	"test.6",
-	{
-		MDR_RSEQ, MDR_U8, MDR_S, MDR_END_RSEQ,
-		MDR_RSEQ, MDR_I16, MDR_AU32, MDR_END_RSEQ,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_6;
 
 /*
@@ -112,17 +31,6 @@ const struct mdr_spec *msg_test_6;
  * types: every scalar width, a byte blob, and a representative spread of
  * array kinds.
  */
-struct mdr_def msgdef_test_7 = {
-	MDR_DCV_MDR_TEST_7,
-	"test.7",
-	{
-		MDR_RSEQ,
-		MDR_U32, MDR_U64, MDR_I8, MDR_I32, MDR_I64, MDR_F32, MDR_F64,
-		MDR_B, MDR_AU8, MDR_AI16, MDR_AF64, MDR_AS,
-		MDR_END_RSEQ,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_7;
 
 struct test_status
@@ -403,7 +311,7 @@ test_null_bytes()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = NULL;
 	pv[0].v.b.sz = 0;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) == MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) == MDR_FAIL)
 		return ERR(errno, "pmdr_pack");
 
 	if (pmdr_size(&pm) != 21)
@@ -413,7 +321,7 @@ test_null_bytes()
 	if (umdr_init(&um, pmdr_buf(&pm), pmdr_size(&pm), MDR_FNONE)
 	    == MDR_FAIL)
 		return ERR(errno, "umdr_init");
-	if (umdr_unpack(&um, msg_test_5, uv, UMDRVECLEN(uv)) == MDR_FAIL)
+	if (umdr_unpack(&um, msg_test_2, uv, UMDRVECLEN(uv)) == MDR_FAIL)
 		return ERR(errno, "umdr_unpack");
 	if (uv[0].v.b.sz != 0)
 		return ERR(0, "mdr with a 0-length bytes field should "
@@ -473,7 +381,7 @@ test_limits()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = data;
 	pv[0].v.b.sz = n;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) != MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) != MDR_FAIL)
 		return ERR(0, "pmdr_pack: expected EOVERFLOW, "
 		    "but it succeeded");
 	if (errno != EOVERFLOW)
@@ -490,7 +398,7 @@ test_limits()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = data;
 	pv[0].v.b.sz = n;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) != MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) != MDR_FAIL)
 		return ERR(0, "pmdr_pack: expected ENOMEM, "
 		    "but it succeeded");
 	if (errno != ENOMEM)
@@ -511,7 +419,7 @@ test_limits()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = data;
 	pv[0].v.b.sz = 1;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) == MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) == MDR_FAIL)
 		return ERR(0, "pmdr_pack");
 	if (pmdr_add_tail_bytes(&pm, UINT64_MAX) == MDR_FAIL)
 		return ERR(errno, "mdr_add_tail_bytes");
@@ -1158,6 +1066,7 @@ main(int argc, char **argv)
 	int                 status = 0;
 	char                opt;
 	struct test_status *s;
+	char *const         specs[] = { "mdr.spec", NULL };
 
 	while ((opt = getopt(argc, argv, "hd")) != -1) {
 		switch (opt) {
@@ -1178,24 +1087,31 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	if (mdr_load_specs(specs, NULL) == -1)
+		err(1, "mdr_load_specs");
 	if (mdr_register_builtin_specs() == MDR_FAIL)
 		err(1, "mdr_register_builtin_specs");
-	if ((msg_test_0 = mdr_register_spec(&msgdef_test_0)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_1 = mdr_register_spec(&msgdef_test_1)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_2 = mdr_register_spec(&msgdef_test_2)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_3 = mdr_register_spec(&msgdef_test_3)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_4 = mdr_register_spec(&msgdef_test_4)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_5 = mdr_register_spec(&msgdef_test_5)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_6 = mdr_register_spec(&msgdef_test_6)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_7 = mdr_register_spec(&msgdef_test_7)) == NULL)
-		err(1, "mdr_register_spec");
+	if ((msg_test_0 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0000))) == NULL)
+		err(1, "mdr_registry_get");
+	if ((msg_test_1 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0001))) == NULL)
+		err(1, "mdr_registry_get");
+	if ((msg_test_2 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0002))) == NULL)
+		err(1, "mdr_registry_get");
+	if ((msg_test_3 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0003))) == NULL)
+		err(1, "mdr_registry_get");
+	if ((msg_test_4 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0004))) == NULL)
+		err(1, "mdr_registry_get");
+	if ((msg_test_6 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0006))) == NULL)
+		err(1, "mdr_registry_get");
+	if ((msg_test_7 =
+	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0007))) == NULL)
+		err(1, "mdr_registry_get");
 
 	for (t = tests; t->fn != NULL; t++) {
 		if (argc == optind && !t->default_set)

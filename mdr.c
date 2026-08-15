@@ -7,6 +7,7 @@
 #include <sys/tree.h>
 #include <endian.h>
 #include <errno.h>
+#include <fts.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <mdr/mdr.h>
+#include "mdr_reg.h"
 
 union mdr_num_v {
 	uint8_t  u8;
@@ -32,160 +34,23 @@ union mdr_num_v {
 	double   f64;
 };
 
-static struct mdr_def mdr_null = {
-	MDR_DCV_MDR_NULL,
-	"mdr.null",
-	{
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_null;
-static struct mdr_def mdr_ping = {
-	MDR_DCV_MDR_PING,
-	"mdr.ping",
-	{
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_ping;
-static struct mdr_def mdr_pong = {
-	MDR_DCV_MDR_PONG,
-	"mdr.pong",
-	{
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_pong;
-static struct mdr_def mdr_ok = {
-	MDR_DCV_MDR_OK,
-	"mdr.ok",
-	{
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_ok;
-static struct mdr_def mdr_error = {
-	MDR_DCV_MDR_ERROR,
-	"mdr.error",
-	{
-		MDR_U32, /* Error code */
-		MDR_S,   /* Error description */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_error;
 
-static struct mdr_def mdrd_bein = {
-	MDR_DCV_MDRD_BEIN,
-	"mdrd.bein",
-	{
-		MDR_U64, /* id */
-		MDR_I32, /* fd */
-		MDR_B,   /* peer IP address */
-		MDR_U16, /* peer port */
-		MDR_M,   /* msg */
-		MDR_B,   /* peer cert */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_bein;
-static struct mdr_def mdrd_beout = {
-	MDR_DCV_MDRD_BEOUT,
-	"mdrd.beout",
-	{
-		MDR_U64, /* id */
-		MDR_I32, /* fd */
-		MDR_U32, /* flags */
-		MDR_M,   /* msg */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_beout;
-static struct mdr_def mdrd_beout_empty = {
-	MDR_DCV_MDRD_BEOUT_EMPTY,
-	"mdrd.beout_empty",
-	{
-		MDR_U64, /* id */
-		MDR_I32, /* fd */
-		MDR_U32, /* flags */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_beout_empty;
-static struct mdr_def mdrd_beclose = {
-	MDR_DCV_MDRD_BECLOSE,
-	"mdrd.beclose",
-	{
-		MDR_U64, /* id */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_beclose;
-static struct mdr_def mdrd_besesserr = {
-	MDR_DCV_MDRD_BESESSERR,
-	"mdrd.besesserr",
-	{
-		MDR_U64, /* id */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_besesserr;
-static struct mdr_def mdrd_bebackoff = {
-	MDR_DCV_MDRD_BEBACKOFF,
-	"mdrd.bebackoff",
-	{
-		MDR_U64, /* id */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_bebackoff;
-static struct mdr_def mdrd_beresume = {
-	MDR_DCV_MDRD_BERESUME,
-	"mdrd.beresume",
-	{
-		MDR_U64, /* id */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_mdrd_beresume;
 
-static struct mdr_def fileserve_get = {
-	MDR_DCV_FILESERVE_GET,
-	"fileserve.get",
-	{
-		MDR_S,   /* path */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_fileserve_get;
-static struct mdr_def fileserve_get_ok = {
-	MDR_DCV_FILESERVE_GET_OK,
-	"fileserve.get_ok",
-	{
-		MDR_U64, /* size */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_fileserve_get_ok;
-static struct mdr_def fileserve_put = {
-	MDR_DCV_FILESERVE_PUT,
-	"fileserve.put",
-	{
-		MDR_S,   /* path */
-		MDR_U64, /* size */
-		MDR_U8,  /* flags */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_fileserve_put;
-static struct mdr_def fileserve_bytes = {
-	MDR_DCV_FILESERVE_BYTES,
-	"fileserve.bytes",
-	{
-		MDR_B,   /* bytes */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *mdr_msg_fileserve_bytes;
 
 static int
@@ -197,6 +62,10 @@ speccmp(struct mdr_spec *s1, struct mdr_spec *s2)
 		return 1;
 	return 0;
 }
+
+static char *const default_spec_paths[] = { "/etc/mdr.specs.d", NULL };
+
+const struct mdr_spec *mdr_register_spec_internal(struct mdr_def_long *);
 
 static struct {
 	RB_HEAD(mdr_registry_tree, mdr_spec) head;
@@ -639,12 +508,12 @@ mdr_check_next_type(struct mdr *m, uint8_t type)
 		return 0;
 	}
 
-	if (m->spec_fld_idx >= m->spec->types_count) {
+	if (m->spec_fld_idx >= m->spec->field_count) {
 		errno = ERANGE;
 		return 0;
 	}
 
-	if (m->spec->types[m->spec_fld_idx] != type) {
+	if (m->spec->fields[m->spec_fld_idx].type != type) {
 		errno = EINVAL;
 		return 0;
 	}
@@ -1220,10 +1089,10 @@ mdr_print(FILE *out, const struct mdr *m)
 static ptrdiff_t
 mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 {
-	const uint8_t   *tp;
-	int              i, types_start, r;
-	union mdr_num_v  nv;
-	uint64_t         start_offset;
+	const struct mdr_spec_field *tp;
+	int                          i, types_start, r;
+	union mdr_num_v              nv;
+	uint64_t                     start_offset;
 
 	if (src == NULL || count > INT32_MAX) {
 		errno = EINVAL;
@@ -1234,18 +1103,18 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 		return MDR_FAIL;
 
 	for (i = m->spec_fld_idx;
-	    i < m->spec->types_count && m->spec->types[i] != MDR_END_RSEQ;
+	    i < m->spec->field_count && m->spec->fields[i].type != MDR_END_RSEQ;
 	    i++) {
 		/*
 		 * Don't allow MDR_RSEQ within MDR_RSEQ.
 		 */
-		if (m->spec->types[i] == MDR_RSEQ) {
+		if (m->spec->fields[i].type == MDR_RSEQ) {
 			errno = EINVAL;
 			return MDR_FAIL;
 		}
 	}
 
-	if (i >= m->spec->types_count) {
+	if (i >= m->spec->field_count) {
 		errno = ERANGE;
 		return MDR_FAIL;
 	}
@@ -1286,74 +1155,74 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 	start_offset = m->pos - m->buf;
 
 	for (i = 0; i < count;) {
-		for (tp = m->spec->types + types_start;
-		    i < count && *tp != MDR_END_RSEQ;
+		for (tp = m->spec->fields + types_start;
+		    i < count && tp->type != MDR_END_RSEQ;
 		    tp++, i++) {
-			if (src[i].type != *tp) {
+			if (src[i].type != tp->type) {
 				errno = EINVAL;
 				return MDR_FAIL;
 			}
 
-			switch (*tp) {
+			switch (tp->type) {
 			case MDR_U8:
 				if (!mdr_can_fit(m, sizeof(uint8_t)))
 					return MDR_FAIL;
 				nv.u8 = src[i].v.u8;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_U16:
 				if (!mdr_can_fit(m, sizeof(uint16_t)))
 					return MDR_FAIL;
 				nv.u16 = src[i].v.u16;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_U32:
 				if (!mdr_can_fit(m, sizeof(uint32_t)))
 					return MDR_FAIL;
 				nv.u32 = src[i].v.u32;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_U64:
 				if (!mdr_can_fit(m, sizeof(uint64_t)))
 					return MDR_FAIL;
 				nv.u64 = src[i].v.u64;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_I8:
 				if (!mdr_can_fit(m, sizeof(int8_t)))
 					return MDR_FAIL;
 				nv.i8 = src[i].v.i8;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_I16:
 				if (!mdr_can_fit(m, sizeof(int16_t)))
 					return MDR_FAIL;
 				nv.i16 = src[i].v.i16;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_I32:
 				if (!mdr_can_fit(m, sizeof(int32_t)))
 					return MDR_FAIL;
 				nv.i32 = src[i].v.i32;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_I64:
 				if (!mdr_can_fit(m, sizeof(int64_t)))
 					return MDR_FAIL;
 				nv.i64 = src[i].v.i64;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_F32:
 				if (!mdr_can_fit(m, sizeof(float)))
 					return MDR_FAIL;
 				nv.f32 = src[i].v.f32;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_F64:
 				if (!mdr_can_fit(m, sizeof(double)))
 					return MDR_FAIL;
 				nv.f64 = src[i].v.f64;
-				r = mdr_pack_num_nochk(m, *tp, nv);
+				r = mdr_pack_num_nochk(m, tp->type, nv);
 				break;
 			case MDR_S:
 				r = mdr_pack_str_nochk(m, src[i].v.s);
@@ -1366,51 +1235,52 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 				r = mdr_pack_mdr(m, &src[i].v.pmdr->m);
 				break;
 			case MDR_AU8:
-				r = mdr_pack_array(m, *tp, src[i].v.au8.length,
-				    src[i].v.au8.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.au8.length, src[i].v.au8.items);
 				break;
 			case MDR_AU16:
-				r = mdr_pack_array(m, *tp, src[i].v.au16.length,
-				    src[i].v.au16.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.au16.length, src[i].v.au16.items);
 				break;
 			case MDR_AU32:
-				r = mdr_pack_array(m, *tp, src[i].v.au32.length,
-				    src[i].v.au32.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.au32.length, src[i].v.au32.items);
 				break;
 			case MDR_AU64:
-				r = mdr_pack_array(m, *tp, src[i].v.au64.length,
-				    src[i].v.au64.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.au64.length, src[i].v.au64.items);
 				break;
 			case MDR_AI8:
-				r = mdr_pack_array(m, *tp, src[i].v.ai8.length,
-				    src[i].v.ai8.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.ai8.length, src[i].v.ai8.items);
 				break;
 			case MDR_AI16:
-				r = mdr_pack_array(m, *tp, src[i].v.ai16.length,
-				    src[i].v.ai16.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.ai16.length, src[i].v.ai16.items);
 				break;
 			case MDR_AI32:
-				r = mdr_pack_array(m, *tp, src[i].v.ai32.length,
-				    src[i].v.ai32.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.ai32.length, src[i].v.ai32.items);
 				break;
 			case MDR_AI64:
-				r = mdr_pack_array(m, *tp, src[i].v.ai64.length,
-				    src[i].v.ai64.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.ai64.length, src[i].v.ai64.items);
 				break;
 			case MDR_AF32:
-				r = mdr_pack_array(m, *tp, src[i].v.af32.length,
-				    src[i].v.af32.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.af32.length, src[i].v.af32.items);
 				break;
 			case MDR_AF64:
-				r = mdr_pack_array(m, *tp, src[i].v.af64.length,
-				    src[i].v.af64.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.af64.length, src[i].v.af64.items);
 				break;
 			case MDR_AS:
-				r = mdr_pack_array(m, *tp, src[i].v.as.length,
-				    src[i].v.as.items);
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.as.length, src[i].v.as.items);
 				break;
 			case MDR_AM:
-				r = mdr_pack_array(m, *tp, src[i].v.am.length,
+				r = mdr_pack_array(m, tp->type,
+				    src[i].v.am.length,
 				    (void *)src[i].v.am.items);
 				break;
 			default:
@@ -1422,7 +1292,7 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 		}
 	}
 
-	if (count > 0 && *tp != MDR_END_RSEQ) {
+	if (count > 0 && tp->type != MDR_END_RSEQ) {
 		/*
 		 * We should always end of MDR_END_RSEQ otherwise the
 		 * sequence isn't complete.
@@ -1452,20 +1322,20 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 		return MDR_FAIL;
 
 	for (i = m->spec_fld_idx;
-	    i < m->spec->types_count && m->spec->types[i] != MDR_END_RSEQ;
+	    i < m->spec->field_count && m->spec->fields[i].type != MDR_END_RSEQ;
 	    i++) {
-		if (m->spec->types[i] == MDR_RSEQ) {
+		if (m->spec->fields[i].type == MDR_RSEQ) {
 			errno = EINVAL;
 			return MDR_FAIL;
 		}
 	}
 
-	if (i >= m->spec->types_count) {
+	if (i >= m->spec->field_count) {
 		errno = ERANGE;
 		return MDR_FAIL;
 	}
 
-	h->types = m->spec->types + m->spec_fld_idx;
+	h->fields = m->spec->fields + m->spec_fld_idx;
 	m->spec_fld_idx = i + 1;
 
 	if (m->buf_sz - mdr_tell(m) < sizeof(uint8_t)) {
@@ -1507,67 +1377,78 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 int
 mdr_register_builtin_specs(void)
 {
-	if ((mdr_msg_null = mdr_register_spec(&mdr_null)) == NULL ||
-	    (mdr_msg_ping = mdr_register_spec(&mdr_ping)) == NULL ||
-	    (mdr_msg_pong = mdr_register_spec(&mdr_pong)) == NULL ||
-	    (mdr_msg_ok = mdr_register_spec(&mdr_ok)) == NULL ||
-	    (mdr_msg_error = mdr_register_spec(&mdr_error)) == NULL ||
-	    (mdr_msg_mdrd_bein = mdr_register_spec(&mdrd_bein)) == NULL ||
-	    (mdr_msg_mdrd_beout = mdr_register_spec(&mdrd_beout)) == NULL ||
+	if ((mdr_msg_null = mdr_registry_get(MDR_DCV_MDR_NULL)) == NULL ||
+	    (mdr_msg_ping = mdr_registry_get(MDR_DCV_MDR_PING)) == NULL ||
+	    (mdr_msg_pong = mdr_registry_get(MDR_DCV_MDR_PONG)) == NULL ||
+	    (mdr_msg_ok = mdr_registry_get(MDR_DCV_MDR_OK)) == NULL ||
+	    (mdr_msg_error = mdr_registry_get(MDR_DCV_MDR_ERROR)) == NULL ||
+
+	    (mdr_msg_mdrd_bein = mdr_registry_get(MDR_DCV_MDRD_BEIN)) == NULL ||
+	    (mdr_msg_mdrd_beout = mdr_registry_get(MDR_DCV_MDRD_BEOUT)) == NULL ||
 	    (mdr_msg_mdrd_beout_empty =
-	     mdr_register_spec(&mdrd_beout_empty)) == NULL ||
-	    (mdr_msg_mdrd_beclose = mdr_register_spec(&mdrd_beclose)) == NULL ||
+	     mdr_registry_get(MDR_DCV_MDRD_BEOUT_EMPTY)) == NULL ||
+	    (mdr_msg_mdrd_beclose =
+	     mdr_registry_get(MDR_DCV_MDRD_BECLOSE)) == NULL ||
 	    (mdr_msg_mdrd_besesserr =
-	     mdr_register_spec(&mdrd_besesserr)) == NULL ||
+	     mdr_registry_get(MDR_DCV_MDRD_BESESSERR)) == NULL ||
 	    (mdr_msg_mdrd_bebackoff =
-	     mdr_register_spec(&mdrd_bebackoff)) == NULL ||
+	     mdr_registry_get(MDR_DCV_MDRD_BEBACKOFF)) == NULL ||
 	    (mdr_msg_mdrd_beresume =
-	     mdr_register_spec(&mdrd_beresume)) == NULL ||
+	     mdr_registry_get(MDR_DCV_MDRD_BERESUME)) == NULL ||
+
 	    (mdr_msg_fileserve_get =
-	     mdr_register_spec(&fileserve_get)) == NULL ||
+	     mdr_registry_get(MDR_DCV_FILESERVE_GET)) == NULL ||
 	    (mdr_msg_fileserve_get_ok =
-	     mdr_register_spec(&fileserve_get_ok)) == NULL ||
+	     mdr_registry_get(MDR_DCV_FILESERVE_GET_OK)) == NULL ||
 	    (mdr_msg_fileserve_put =
-	     mdr_register_spec(&fileserve_put)) == NULL ||
+	     mdr_registry_get(MDR_DCV_FILESERVE_PUT)) == NULL ||
 	    (mdr_msg_fileserve_bytes =
-	     mdr_register_spec(&fileserve_bytes)) == NULL)
+	     mdr_registry_get(MDR_DCV_FILESERVE_BYTES)) == NULL)
 		return MDR_FAIL;
 
 	return 0;
 }
 
+/* Deprecated. Use mdr_registry_get. No more static spec register. */
 const struct mdr_spec *
 mdr_register_spec(struct mdr_def *def)
+{
+	return mdr_registry_get(def->dcv);
+}
+
+const struct mdr_spec *
+mdr_register_spec_internal(struct mdr_def_long *def)
 {
 	int              n, vec_sz = 0, in_repeat = 0;
 	struct mdr_spec *spec;
 	size_t           label_sz;
+	size_t           label_bytes = 0;
+	char            *label_p;
 
 	if (def == NULL) {
 		errno = EINVAL;
 		return NULL;
 	}
 
-	for (n = 0; def->types[n] != MDR_LAST; n++) {
+	for (n = 0; def->fields[n].type != MDR_LAST; n++) {
 		if (!in_repeat) {
-			if (def->types[n] == MDR_END_RSEQ) {
+			if (def->fields[n].type == MDR_END_RSEQ) {
 				errno = EINVAL;
 				return NULL;
 			}
-
 			vec_sz++;
-			if (def->types[n] == MDR_RSEQ) {
+			if (def->fields[n].type == MDR_RSEQ) {
 				in_repeat = 1;
 				continue;
 			}
 		} else {
-			if (def->types[n] == MDR_RSEQ) {
+			if (def->fields[n].type == MDR_RSEQ) {
 				errno = EINVAL;
 				return NULL;
-			} else if (def->types[n] == MDR_END_RSEQ) {
+			} else if (def->fields[n].type == MDR_END_RSEQ)
 				in_repeat = 0;
-			}
 		}
+		label_bytes += strlen(def->fields[n].label) + 1;
 	}
 
 	if (in_repeat) {
@@ -1578,19 +1459,37 @@ mdr_register_spec(struct mdr_def *def)
 		return NULL;
 	}
 
-	label_sz = strlen(def->label);
+	label_sz = strlen(def->label) + 1;
 
-	spec = malloc(sizeof(struct mdr_spec) + (n * sizeof(uint8_t)) +
-	    label_sz + 1);
+	spec = malloc(sizeof(struct mdr_spec) +
+	    (n * sizeof(struct mdr_def_field)) +
+	    label_sz + label_bytes);
 	if (spec == NULL)
 		return NULL;
 
 	spec->dcv = def->dcv;
-	spec->types_count = n;
+	spec->field_count = n;
 	spec->vec_size = vec_sz;
-	memcpy(spec->types, def->types, n * sizeof(uint8_t));
-	spec->label = (char *)spec->types + (n * sizeof(uint8_t));
-	strlcpy(spec->label, def->label, label_sz + 1);
+	spec->fields = (struct mdr_spec_field *)
+	    ((char *)spec + sizeof(struct mdr_spec));
+
+	label_p = (char *)spec->fields +
+	    (sizeof(struct mdr_def_field) * spec->field_count);
+	memcpy(spec->fields, def->fields, sizeof(struct mdr_def_field) * n);
+	for (n = 0; n < spec->field_count; n++) {
+		spec->fields[n].type = def->fields[n].type;
+		if (spec->fields[n].type == MDR_RSEQ ||
+		    spec->fields[n].type == MDR_END_RSEQ) {
+			spec->fields[n].label[0] = '\0';
+		} else {
+			spec->fields[n].label = label_p;
+			label_p += strlcpy(label_p, def->fields[n].label,
+			    label_bytes);
+		}
+	}
+
+	spec->label = label_p;
+	strlcpy(spec->label, def->label, label_sz);
 
 	if (RB_INSERT(mdr_registry_tree, &mdr_registry.head, spec) != NULL) {
 		free(spec);
@@ -1640,8 +1539,8 @@ mdr_spec_base_sz(const struct mdr_spec *spec, uint64_t max_payload_bytes)
 		return UINT64_MAX;
 	}
 
-	for (i = 0; i < spec->types_count; i++) {
-		switch (spec->types[i]) {
+	for (i = 0; i < spec->field_count; i++) {
+		switch (spec->fields[i].type) {
 		case MDR_U8:
 		case MDR_I8:
 			sz += sizeof(uint8_t);
@@ -1711,7 +1610,7 @@ mdr_spec_vlen(const struct mdr_spec *spec)
 		return SIZE_MAX;
 	}
 	/*
-	 * vec_size, not types_count: a repeated sequence spans several
+	 * vec_size, not field_count: a repeated sequence spans several
 	 * entries in the type list but occupies a single pmdr_vec/umdr_vec
 	 * slot. For specs without a sequence the two are equal.
 	 */
@@ -2157,11 +2056,12 @@ pmdr_pack(struct pmdr *pm, const struct mdr_spec *spec, struct pmdr_vec *pvec,
 
 	for (i = 0; i < pvec_sz && i < m->spec->vec_size; i++) {
 		if (pvec[i].type == MDR_RSVB) {
-			if (m->spec->types[m->spec_fld_idx] != MDR_B) {
+			if (m->spec->fields[m->spec_fld_idx].type != MDR_B) {
 				errno = EINVAL;
 				goto fail;
 			}
-		} else if (pvec[i].type != m->spec->types[m->spec_fld_idx]) {
+		} else if (pvec[i].type !=
+		    m->spec->fields[m->spec_fld_idx].type) {
 			errno = EINVAL;
 			goto fail;
 		}
@@ -2797,8 +2697,8 @@ umdr_unpack(struct umdr *um, const struct mdr_spec *spec, struct umdr_vec *uvec,
 	}
 
 	for (i = 0; i < uvec_sz &&
-	    m->spec_fld_idx < m->spec->types_count; i++) {
-		uvec[i].type = m->spec->types[m->spec_fld_idx];
+	    m->spec_fld_idx < m->spec->field_count; i++) {
+		uvec[i].type = m->spec->fields[m->spec_fld_idx].type;
 
 		union mdr_num_v nv;
 		switch (uvec[i].type) {
@@ -3015,13 +2915,12 @@ umdr_vec_am(struct umdr_vec_ah *h, struct mdr *dst, int32_t maxlen)
 int32_t
 umdr_rseq(struct umdr_rseq_h *h, struct umdr_vec *dst, int32_t maxlen)
 {
-	const uint8_t   *tp;
-	uint32_t         count;
-	int              i;
-	ptrdiff_t        r;
-	union mdr_num_v  nv;
-	const void      *p;
-
+	const struct mdr_spec_field *tp;
+	uint32_t                     count;
+	int                          i;
+	ptrdiff_t                    r;
+	union mdr_num_v              nv;
+	const void                  *p;
 
 	if (h == NULL || maxlen < 0) {
 		errno = EINVAL;
@@ -3032,20 +2931,20 @@ umdr_rseq(struct umdr_rseq_h *h, struct umdr_vec *dst, int32_t maxlen)
 	count = MIN(h->length, maxlen);
 
 	for (i = 0; i < count;) {
-		for (tp = h->types; i < count && *tp != MDR_END_RSEQ;
+		for (tp = h->fields; i < count && tp->type != MDR_END_RSEQ;
 		    tp++, i++) {
-			dst[i].type = *tp;
-			switch (*tp) {
+			dst[i].type = tp->type;
+			switch (tp->type) {
 			case MDR_U8:
 			case MDR_I8:
-				r = unpack_num_nochk(p, h->end, *tp, &nv);
+				r = unpack_num_nochk(p, h->end, tp->type, &nv);
 				if (r == MDR_FAIL)
 					return MDR_FAIL;
 				dst[i].v.u8 = nv.u8;
 				break;
 			case MDR_U16:
 			case MDR_I16:
-				r = unpack_num_nochk(p, h->end, *tp, &nv);
+				r = unpack_num_nochk(p, h->end, tp->type, &nv);
 				if (r == MDR_FAIL)
 					return MDR_FAIL;
 				dst[i].v.u16 = nv.u16;
@@ -3053,7 +2952,7 @@ umdr_rseq(struct umdr_rseq_h *h, struct umdr_vec *dst, int32_t maxlen)
 			case MDR_U32:
 			case MDR_I32:
 			case MDR_F32:
-				r = unpack_num_nochk(p, h->end, *tp, &nv);
+				r = unpack_num_nochk(p, h->end, tp->type, &nv);
 				if (r == MDR_FAIL)
 					return MDR_FAIL;
 				dst[i].v.u32 = nv.u32;
@@ -3061,7 +2960,7 @@ umdr_rseq(struct umdr_rseq_h *h, struct umdr_vec *dst, int32_t maxlen)
 			case MDR_U64:
 			case MDR_I64:
 			case MDR_F64:
-				r = unpack_num_nochk(p, h->end, *tp, &nv);
+				r = unpack_num_nochk(p, h->end, tp->type, &nv);
 				if (r == MDR_FAIL)
 					return MDR_FAIL;
 				dst[i].v.u64 = nv.u64;
@@ -3078,40 +2977,52 @@ umdr_rseq(struct umdr_rseq_h *h, struct umdr_vec *dst, int32_t maxlen)
 				r = unpack_mdr(p, h->end, &dst[i].v.m);
 				break;
 			case MDR_AU8:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.au8);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.au8);
 				break;
 			case MDR_AI8:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.ai8);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.ai8);
 				break;
 			case MDR_AU16:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.au16);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.au16);
 				break;
 			case MDR_AI16:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.ai16);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.ai16);
 				break;
 			case MDR_AU32:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.au32);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.au32);
 				break;
 			case MDR_AI32:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.ai32);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.ai32);
 				break;
 			case MDR_AF32:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.af32);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.af32);
 				break;
 			case MDR_AU64:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.au64);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.au64);
 				break;
 			case MDR_AI64:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.ai64);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.ai64);
 				break;
 			case MDR_AF64:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.af64);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.af64);
 				break;
 			case MDR_AS:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.as);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.as);
 				break;
 			case MDR_AM:
-				r = unpack_array(p, h->end, *tp, &dst[i].v.am);
+				r = unpack_array(p, h->end, tp->type,
+				    &dst[i].v.am);
 				break;
 			default:
 				errno = EINVAL;
@@ -3124,4 +3035,43 @@ umdr_rseq(struct umdr_rseq_h *h, struct umdr_vec *dst, int32_t maxlen)
 	}
 
 	return h->length;
+}
+
+static int
+reg_tree_cmp(const FTSENT **f1, const FTSENT **f2)
+{
+	return strcmp(f1[0]->fts_name, f2[0]->fts_name);
+}
+
+int
+mdr_load_specs(char *const *paths, void(*errfn)(const char *))
+{
+	FTS    *f;
+	FTSENT *fe;
+	char   *suffix;
+	int     st = 0;
+
+	if (paths == NULL)
+		paths = default_spec_paths;
+
+	f = fts_open(paths, FTS_LOGICAL|FTS_NOCHDIR|FTS_NOSTAT, &reg_tree_cmp);
+	if (f == NULL)
+		return -1;
+
+	errno = 0;
+	while ((fe = fts_read(f))) {
+		suffix = strstr(fe->fts_name, MDR_SPEC_SUFFIX);
+		if (suffix == NULL)
+			continue;
+		if (suffix[strlen(MDR_SPEC_SUFFIX)] != '\0')
+			continue;
+		if (mdr_reg_load_def(fe->fts_path, errfn) == -1)
+			break;
+	}
+	if (errno != 0)
+		st = -1;
+
+	fts_close(f);
+	mdr_reg_load_finish();
+	return st;
 }
