@@ -2,6 +2,19 @@
 domain 0x00000000 mdr
 domain 0x00000001 mdrd
 domain 0x00000002 fileserve
+domain 0x00000003 mdr-reserved3
+domain 0x00000004 mdr-reserved4
+domain 0x00000005 mdr-reserved5
+domain 0x00000006 mdr-reserved6
+domain 0x00000007 mdr-reserved7
+domain 0x00000008 mdr-reserved8
+domain 0x00000009 mdr-reserved9
+domain 0x0000000A mdr-reservedA
+domain 0x0000000B mdr-reservedB
+domain 0x0000000C mdr-reservedC
+domain 0x0000000D mdr-reservedD
+domain 0x0000000E mdr-reservedE
+domain 0x0000000F mdr-reservedF
 
 # Domain:Code:Variant Label Spec
 # MDR

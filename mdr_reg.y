@@ -241,27 +241,29 @@ read:
 		*bufp++ = c;
 		goto read;
 	case ST_HEX:
-		if (c != 'x' && !isdigit(c)) {
-			state = ST_NONE;
-			if (c != EOF && ungetc(c, reg) == EOF)
-				return (ferror(reg)) ? ERROR : 0;
-			*bufp = '\0';
-			if (strlen(buf) < 3 || buf[1] != 'x') {
-				yyerror("invalid hex");
-				return ERROR;
-			}
-
-			errno = 0;
-			yylval.hex = strtoul(buf, &endptr, 16);
-			if (errno || *endptr != '\0') {
-				yyerror("invalid hex");
-				return ERROR;
-			}
-			bufp = buf;
-			return HEX;
+		if (c == 'x' || isdigit(c) || (c >= 'a' && c <= 'f') ||
+		    (c >= 'A' && c <= 'F')) {
+			*bufp++ = c;
+			goto read;
 		}
-		*bufp++ = c;
-		goto read;
+
+		state = ST_NONE;
+		if (c != EOF && ungetc(c, reg) == EOF)
+			return (ferror(reg)) ? ERROR : 0;
+		*bufp = '\0';
+		if (strlen(buf) < 3 || buf[1] != 'x') {
+			yyerror("invalid hex");
+			return ERROR;
+		}
+
+		errno = 0;
+		yylval.hex = strtoul(buf, &endptr, 16);
+		if (errno || *endptr != '\0') {
+			yyerror("invalid hex");
+			return ERROR;
+		}
+		bufp = buf;
+		return HEX;
 	case ST_NONE:
 	default:
 		if (c == EOF)
@@ -433,6 +435,7 @@ mdr_reg_add_field_by_type(uint8_t type, const char *label)
 	else
 		strlcpy(reg_entry.fields[reg_entry.field_count].label, label,
 		    sizeof(reg_entry.fields[reg_entry.field_count].label));
+	reg_entry.field_count++;
 	return 1;
 }
 
@@ -479,9 +482,6 @@ static int
 mdr_reg_save_spec()
 {
 	char errmsg[256];
-
-	if (!mdr_reg_add_field_by_type(MDR_LAST, NULL))
-		return 0;
 
 	if (mdr_register_spec_internal(&reg_entry) == NULL) {
 		if (errno == EEXIST) {

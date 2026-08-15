@@ -95,14 +95,15 @@ reg(struct mdr_def *def)
 void
 fuzz_register_specs(void)
 {
-	static int done = 0;
-	size_t     n = 0;
+	static int  done = 0;
+	size_t      n = 0;
+	char *const specs[] = { "mdr.spec", NULL };
 
 	if (done)
 		return;
 	done = 1;
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
+	if (mdr_load_specs(specs, NULL) == MDR_FAIL)
 		err(1, "mdr_register_builtin_specs");
 
 	fuzz_spec_scalars   = reg(&def_scalars);

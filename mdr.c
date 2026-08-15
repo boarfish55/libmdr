@@ -6,6 +6,7 @@
 #include <sys/param.h>
 #include <sys/tree.h>
 #include <endian.h>
+#include <err.h>
 #include <errno.h>
 #include <fts.h>
 #include <inttypes.h>
@@ -63,7 +64,7 @@ speccmp(struct mdr_spec *s1, struct mdr_spec *s2)
 	return 0;
 }
 
-static char *const default_spec_paths[] = { "/etc/mdr.specs.d", NULL };
+static char *const default_spec_paths[] = { "/etc/mdr.spec.d", NULL };
 
 const struct mdr_spec *mdr_register_spec_internal(struct mdr_def_long *);
 
@@ -1374,38 +1375,10 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 	return mdr_tell(m);
 }
 
+/* Deprecated */
 int
 mdr_register_builtin_specs(void)
 {
-	if ((mdr_msg_null = mdr_registry_get(MDR_DCV_MDR_NULL)) == NULL ||
-	    (mdr_msg_ping = mdr_registry_get(MDR_DCV_MDR_PING)) == NULL ||
-	    (mdr_msg_pong = mdr_registry_get(MDR_DCV_MDR_PONG)) == NULL ||
-	    (mdr_msg_ok = mdr_registry_get(MDR_DCV_MDR_OK)) == NULL ||
-	    (mdr_msg_error = mdr_registry_get(MDR_DCV_MDR_ERROR)) == NULL ||
-
-	    (mdr_msg_mdrd_bein = mdr_registry_get(MDR_DCV_MDRD_BEIN)) == NULL ||
-	    (mdr_msg_mdrd_beout = mdr_registry_get(MDR_DCV_MDRD_BEOUT)) == NULL ||
-	    (mdr_msg_mdrd_beout_empty =
-	     mdr_registry_get(MDR_DCV_MDRD_BEOUT_EMPTY)) == NULL ||
-	    (mdr_msg_mdrd_beclose =
-	     mdr_registry_get(MDR_DCV_MDRD_BECLOSE)) == NULL ||
-	    (mdr_msg_mdrd_besesserr =
-	     mdr_registry_get(MDR_DCV_MDRD_BESESSERR)) == NULL ||
-	    (mdr_msg_mdrd_bebackoff =
-	     mdr_registry_get(MDR_DCV_MDRD_BEBACKOFF)) == NULL ||
-	    (mdr_msg_mdrd_beresume =
-	     mdr_registry_get(MDR_DCV_MDRD_BERESUME)) == NULL ||
-
-	    (mdr_msg_fileserve_get =
-	     mdr_registry_get(MDR_DCV_FILESERVE_GET)) == NULL ||
-	    (mdr_msg_fileserve_get_ok =
-	     mdr_registry_get(MDR_DCV_FILESERVE_GET_OK)) == NULL ||
-	    (mdr_msg_fileserve_put =
-	     mdr_registry_get(MDR_DCV_FILESERVE_PUT)) == NULL ||
-	    (mdr_msg_fileserve_bytes =
-	     mdr_registry_get(MDR_DCV_FILESERVE_BYTES)) == NULL)
-		return MDR_FAIL;
-
 	return 0;
 }
 
@@ -1430,7 +1403,7 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 		return NULL;
 	}
 
-	for (n = 0; def->fields[n].type != MDR_LAST; n++) {
+	for (n = 0; n < def->field_count; n++) {
 		if (!in_repeat) {
 			if (def->fields[n].type == MDR_END_RSEQ) {
 				errno = EINVAL;
@@ -1448,7 +1421,8 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 			} else if (def->fields[n].type == MDR_END_RSEQ)
 				in_repeat = 0;
 		}
-		label_bytes += strlen(def->fields[n].label) + 1;
+		if (def->fields[n].label[0] != '\0')
+			label_bytes += strlen(def->fields[n].label) + 1;
 	}
 
 	if (in_repeat) {
@@ -1462,7 +1436,7 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 	label_sz = strlen(def->label) + 1;
 
 	spec = malloc(sizeof(struct mdr_spec) +
-	    (n * sizeof(struct mdr_def_field)) +
+	    (n * sizeof(struct mdr_spec_field)) +
 	    label_sz + label_bytes);
 	if (spec == NULL)
 		return NULL;
@@ -1472,24 +1446,23 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 	spec->vec_size = vec_sz;
 	spec->fields = (struct mdr_spec_field *)
 	    ((char *)spec + sizeof(struct mdr_spec));
+	spec->label = (char *)spec->fields +
+	    (sizeof(struct mdr_spec_field) * spec->field_count);
+	label_p = spec->label;
+	label_p += strlcpy(spec->label, def->label, label_sz) + 1;
 
-	label_p = (char *)spec->fields +
-	    (sizeof(struct mdr_def_field) * spec->field_count);
-	memcpy(spec->fields, def->fields, sizeof(struct mdr_def_field) * n);
 	for (n = 0; n < spec->field_count; n++) {
 		spec->fields[n].type = def->fields[n].type;
 		if (spec->fields[n].type == MDR_RSEQ ||
-		    spec->fields[n].type == MDR_END_RSEQ) {
-			spec->fields[n].label[0] = '\0';
+		    spec->fields[n].type == MDR_END_RSEQ ||
+		    def->fields[n].label[0] == '\0') {
+			spec->fields[n].label = NULL;
 		} else {
 			spec->fields[n].label = label_p;
 			label_p += strlcpy(label_p, def->fields[n].label,
-			    label_bytes);
+			    label_bytes) + 1;
 		}
 	}
-
-	spec->label = label_p;
-	strlcpy(spec->label, def->label, label_sz);
 
 	if (RB_INSERT(mdr_registry_tree, &mdr_registry.head, spec) != NULL) {
 		free(spec);
@@ -1503,7 +1476,7 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 }
 
 const struct mdr_spec *
-mdr_registry_get(uint64_t dcv)
+mdr_get_spec(uint64_t dcv)
 {
 	struct mdr_spec  key;
 	struct mdr_spec *r;
@@ -1515,8 +1488,21 @@ mdr_registry_get(uint64_t dcv)
 	return r;
 }
 
+const struct mdr_spec *
+mdr_registry_get(uint64_t dcv)
+{
+	return mdr_get_spec(dcv);
+}
+
+/* Deprecated */
 void
 mdr_registry_clear(void)
+{
+	mdr_clear_specs();
+}
+
+void
+mdr_clear_specs(void)
 {
 	struct mdr_spec *s, *next;
 
@@ -3046,17 +3032,22 @@ reg_tree_cmp(const FTSENT **f1, const FTSENT **f2)
 int
 mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 {
-	FTS    *f;
-	FTSENT *fe;
-	char   *suffix;
-	int     st = 0;
+	FTS        *f;
+	FTSENT     *fe;
+	char       *suffix;
+	int         st = 0;
+	char        errmsg[128];
+	const char *spec_name;
 
 	if (paths == NULL)
 		paths = default_spec_paths;
 
 	f = fts_open(paths, FTS_LOGICAL|FTS_NOCHDIR|FTS_NOSTAT, &reg_tree_cmp);
-	if (f == NULL)
-		return -1;
+	if (f == NULL) {
+		snprintf(errmsg, sizeof(errmsg),
+		    "fts_open: %s", strerror(errno));
+		goto fail;
+	}
 
 	errno = 0;
 	while ((fe = fts_read(f))) {
@@ -3065,13 +3056,117 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 			continue;
 		if (suffix[strlen(MDR_SPEC_SUFFIX)] != '\0')
 			continue;
-		if (mdr_reg_load_def(fe->fts_path, errfn) == -1)
+		if (mdr_reg_load_def(fe->fts_path, errfn) == -1) {
+			snprintf(errmsg, sizeof(errmsg),
+			    "mdr_reg_load_def: %s", strerror(errno));
+			st = MDR_FAIL;
+			errno = 0;
 			break;
+		}
 	}
-	if (errno != 0)
-		st = -1;
+
+	/* fts_read() failed. */
+	if (errno != 0) {
+		snprintf(errmsg, sizeof(errmsg),
+		    "fts_read: %s", strerror(errno));
+		st = MDR_FAIL;
+	}
 
 	fts_close(f);
 	mdr_reg_load_finish();
-	return st;
+	if (st == MDR_FAIL)
+		return st;
+
+	if ((mdr_msg_null = mdr_registry_get(MDR_DCV_MDR_NULL)) == NULL) {
+		spec_name = "MDR_DCV_MDR_NULL";
+		goto notfound;
+	}
+	if ((mdr_msg_ping = mdr_registry_get(MDR_DCV_MDR_PING)) == NULL) {
+		spec_name = "MDR_DCV_MDR_PING";
+		goto notfound;
+	}
+	if ((mdr_msg_pong = mdr_registry_get(MDR_DCV_MDR_PONG)) == NULL) {
+		spec_name = "MDR_DCV_MDR_PONG";
+		goto notfound;
+	}
+	if ((mdr_msg_ok = mdr_registry_get(MDR_DCV_MDR_OK)) == NULL) {
+		spec_name = "MDR_DCV_MDR_OK";
+		goto notfound;
+	}
+	if ((mdr_msg_error = mdr_registry_get(MDR_DCV_MDR_ERROR)) == NULL) {
+		spec_name = "MDR_DCV_MDR_ERROR";
+		goto notfound;
+	}
+
+	if ((mdr_msg_mdrd_bein = mdr_registry_get(MDR_DCV_MDRD_BEIN)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BEIN";
+		goto notfound;
+	}
+	if ((mdr_msg_mdrd_beout =
+	    mdr_registry_get(MDR_DCV_MDRD_BEOUT)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BEOUT";
+		goto notfound;
+	}
+	if ((mdr_msg_mdrd_beout_empty =
+	    mdr_registry_get(MDR_DCV_MDRD_BEOUT_EMPTY)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BEOUT_EMPTY";
+		goto notfound;
+	}
+	if ((mdr_msg_mdrd_beclose =
+	    mdr_registry_get(MDR_DCV_MDRD_BECLOSE)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BECLOSE";
+		goto notfound;
+	}
+	if ((mdr_msg_mdrd_besesserr =
+	    mdr_registry_get(MDR_DCV_MDRD_BESESSERR)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BESESSERR";
+		goto notfound;
+	}
+	if ((mdr_msg_mdrd_bebackoff =
+	    mdr_registry_get(MDR_DCV_MDRD_BEBACKOFF)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BEBACKOFF";
+		goto notfound;
+	}
+	if ((mdr_msg_mdrd_beresume =
+	    mdr_registry_get(MDR_DCV_MDRD_BERESUME)) == NULL) {
+		spec_name = "MDR_DCV_MDRD_BERESUME";
+		goto notfound;
+	}
+
+	if ((mdr_msg_fileserve_get =
+	    mdr_registry_get(MDR_DCV_FILESERVE_GET)) == NULL) {
+		spec_name = "MDR_DCV_FILESERVE_GET";
+		goto notfound;
+	}
+	if ((mdr_msg_fileserve_get_ok =
+	    mdr_registry_get(MDR_DCV_FILESERVE_GET_OK)) == NULL) {
+		spec_name = "MDR_DCV_FILESERVE_GET_OK";
+		goto notfound;
+	}
+	if ((mdr_msg_fileserve_put =
+	    mdr_registry_get(MDR_DCV_FILESERVE_PUT)) == NULL) {
+		spec_name = "MDR_DCV_FILESERVE_PUT";
+		goto notfound;
+	}
+	if ((mdr_msg_fileserve_bytes =
+	    mdr_registry_get(MDR_DCV_FILESERVE_BYTES)) == NULL) {
+		spec_name = "MDR_DCV_FILESERVE_BYTES";
+		goto notfound;
+	}
+
+	return 0;
+notfound:
+	if (errfn != NULL) {
+		snprintf(errmsg, sizeof(errmsg),
+		    "spec %s not found", spec_name);
+		errfn(errmsg);
+	} else
+		warnx("spec %s not found", spec_name);
+	return MDR_FAIL;
+fail:
+	if (errfn != NULL) {
+		errfn(errmsg);
+	} else
+		warnx("%s", errmsg);
+	return MDR_FAIL;
 }

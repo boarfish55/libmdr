@@ -1089,29 +1089,27 @@ main(int argc, char **argv)
 
 	if (mdr_load_specs(specs, NULL) == -1)
 		err(1, "mdr_load_specs");
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-		err(1, "mdr_register_builtin_specs");
 	if ((msg_test_0 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0000))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0000))) == NULL)
+		err(1, "mdr_get_spec");
 	if ((msg_test_1 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0001))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0001))) == NULL)
+		err(1, "mdr_get_spec");
 	if ((msg_test_2 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0002))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0002))) == NULL)
+		err(1, "mdr_get_spec");
 	if ((msg_test_3 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0003))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0003))) == NULL)
+		err(1, "mdr_get_spec");
 	if ((msg_test_4 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0004))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0004))) == NULL)
+		err(1, "mdr_get_spec");
 	if ((msg_test_6 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0006))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0006))) == NULL)
+		err(1, "mdr_get_spec");
 	if ((msg_test_7 =
-	    mdr_registry_get(MDR_DCV(0x00000000, 0x0004, 0x0007))) == NULL)
-		err(1, "mdr_registry_get");
+	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0007))) == NULL)
+		err(1, "mdr_get_spec");
 
 	for (t = tests; t->fn != NULL; t++) {
 		if (argc == optind && !t->default_set)

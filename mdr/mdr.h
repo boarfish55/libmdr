@@ -404,11 +404,15 @@ const uint8_t *umdr_trace_id(const struct umdr *);
 int            umdr_dcv_match(const struct umdr *, uint64_t, uint64_t);
 int            umdr_print(FILE *, const struct umdr *);
 
+int                    mdr_load_specs(char *const *, void(*)(const char *));
+void                   mdr_clear_specs(void);
+const struct mdr_spec *mdr_get_spec(uint64_t);
+
+/* Deprecated */
 int                    mdr_register_builtin_specs(void);
 const struct mdr_spec *mdr_register_spec(struct mdr_def *);
 const struct mdr_spec *mdr_registry_get(uint64_t);
 void                   mdr_registry_clear(void);
-int                    mdr_load_specs(char *const *, void(*)(const char *));
 
 uint64_t               mdr_spec_base_sz(const struct mdr_spec *, uint64_t);
 size_t                 mdr_spec_vlen(const struct mdr_spec *);

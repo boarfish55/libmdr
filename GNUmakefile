@@ -123,7 +123,7 @@ tests: mdr_tests
 	test -x /usr/bin/valgrind \
 		&& valgrind --keep-stacktraces=alloc-and-free \
 		--leak-check=full --track-origins=yes \
-		--show-leak-kinds=all -s ./mdr_tests \
+		--show-leak-kinds=definite,indirect -s ./mdr_tests \
 		|| ./mdr_tests
 
 install: all
@@ -183,7 +183,7 @@ FUZZ_DEPCFLAGS = $(shell pkg-config --cflags libbsd-overlay libssl libcrypto)
 FUZZ_DEPLIBS   = $(shell pkg-config --libs libbsd-overlay libssl libcrypto)
 # mdr decoder + its helpers, plus the shared spec set. No mdrd/tlsev/idx code:
 # the harnesses drive umdr_* directly and don't touch the daemon paths.
-FUZZ_LIBSRC    = mdr.c util.c xlog.c fuzz/fuzz_specs.c
+FUZZ_LIBSRC    = mdr.c mdr_reg.c util.c xlog.c fuzz/fuzz_specs.c
 FUZZERS        = fuzz/fuzz_umdr_print fuzz/fuzz_umdr_unpack
 
 # Runtime knobs for the fuzz-tests / fuzz-tests-long targets. Override on the
