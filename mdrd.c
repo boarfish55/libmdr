@@ -123,6 +123,7 @@ struct mdrd_conf mdrd_conf = {
 	0,                             /* sndbuf */
 	NULL,                          /* allowed_mdr_domains */
 	0,                             /* dbg_delay_to_backend_seconds */
+	NULL,                          /* spec_paths */
 	NULL,                          /* backend_argv */
 	"_mdrd",                       /* backend_uid */
 	"_mdrd",                       /* backend_gid */
@@ -304,6 +305,12 @@ struct flatconf flatconf_vars[] = {
 		FLATCONF_ULONG,
 		&mdrd_conf.dbg_delay_to_backend_seconds,
 		sizeof(mdrd_conf.dbg_delay_to_backend_seconds)
+	},
+	{
+		"spec_paths",
+		FLATCONF_ALLOCSTRINGLIST,
+		&mdrd_conf.spec_paths,
+		0
 	},
 	{
 		"backend_argv",
@@ -1458,7 +1465,12 @@ main(int argc, char **argv)
 		errx(1, "unknown command");
 	}
 
-	if (mdr_load_specs(NULL, NULL) == MDR_FAIL)
+	/*
+	 * NULL means the default locations; spec_paths is only set when an
+	 * operator overrides them, which is meant for testing against an
+	 * uninstalled registry.
+	 */
+	if (mdr_load_specs(mdrd_conf.spec_paths, NULL) == MDR_FAIL)
 		errx(1, "failed to load the mdr spec registry");
 
 	if (mdrd_conf.backend_argv == NULL)

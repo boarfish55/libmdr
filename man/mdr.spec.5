@@ -48,9 +48,7 @@ The public registry uses a trailing comment on each domain declaration to
 record who owns the number.
 Fields are separated by spaces or tabs.
 Every other line is either a domain declaration or a spec entry.
-Every line must be terminated by a newline, the last one included: a file
-whose final line is unterminated is rejected rather than quietly parsed
-without it.
+Every line must be terminated by a newline.
 .Ss Domain declarations
 .Bd -literal -offset indent
 domain <id> <label>
@@ -69,9 +67,7 @@ drop-ins.
 Declaring it in every file that uses it is recommended: it keeps each
 file self-contained and independent of load order, and states which parts
 of the number space that file claims.
-Any other conflict is an error and aborts the load: reusing a domain
-number under a different label, or reusing a label for a different
-number.
+Any other conflict is an error and aborts the load.
 .Pp
 Domains
 .Ad 0x00000000
@@ -87,8 +83,6 @@ and above, are reserved for private use.
 Numbers in that half are never assigned to distributed software, so a
 locally written program can take one without any risk of colliding with a
 domain that arrives later in a package.
-They carry no guarantee of uniqueness beyond the site that chose them, so
-anything meant to be distributed must allocate outside that half.
 The base
 .Pa /etc/mdr.spec
 shipped with
@@ -240,14 +234,15 @@ A drop-in declaring a small application domain:
 domain 0x12345678 my    # Ref.: https://example.com/myapp
 
 # Domain:Code:Variant Label Spec
-0x12345678:0x0001:0x0000 my.login s:user,b:token,au32:caps
-0x12345678:0x0001:0x0001 my.login.reply u64:session_id
-0x12345678:0x0002:0x0000 my.ping -
-0x12345678:0x0003:0x0000 my.table u32:generation,[u32:id,s:name]
+0x12345678:0x0001:0x0000 my.login s:user,b:token,au32:capabilities
+0x12345678:0x0002:0x0000 my.login_ok u64:session_id
+0x12345678:0x0002:0x0001 my.login_ok.wmsg u64:session_id,s:msg
+0x12345678:0x0003:0x0000 my.ping -
+0x12345678:0x0004:0x0000 my.table u32:generation,[u32:id,s:name]
 .Ed
 .Sh DIAGNOSTICS
-Parse errors name the line at which the error was detected and are
-reported through the callback passed to
+Parse errors name the file and line and are reported through the
+callback passed to
 .Fn mdr_load_specs ,
 or on
 .Xr stderr 3

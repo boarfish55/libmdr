@@ -18,7 +18,9 @@ is a compact, self-framed binary message format used by the
 service and its back-ends to exchange typed application messages.
 It is designed to be cheap to encode and decode, to allow incremental
 parsing from a stream, and to evolve safely as messages gain new
-fields.
+fields. Message specifications (specs) are defined in flat files as
+described in
+.Xr mdr.spec 5 .
 .Sh MESSAGE HEADER
 A single
 .Nm
@@ -373,8 +375,10 @@ struct pmdr_vec pv[2];
 char            buf[256];
 
 pmdr_init(&m, buf, sizeof(buf), MDR_FNONE);
-pv[0].type   = MDR_U32; pv[0].v.u32 = 42;
-pv[1].type   = MDR_S;   pv[1].v.s   = "hello";
+pv[0].type = MDR_U32;
+pv[0].v.u32 = 42;
+pv[1].type = MDR_S;
+pv[1].v.s = "hello";
 pmdr_pack(&m, my_spec, pv, PMDRVECLEN(pv));
 write(fd, pmdr_buf(&m), pmdr_size(&m));
 .Ed
@@ -751,8 +755,7 @@ Use
 .Fn mdr_fill
 directly for non-blocking input.
 .Sh SPEC REGISTRY
-Specs are not defined in code.
-They are read at startup from
+Specs are read at startup from
 .Xr mdr.spec 5
 files and held in a process-global registry keyed by
 .Sy DCV ,
@@ -825,10 +828,7 @@ This is what lets a tool accept
 where the wire carries
 .Ql 0x00000002:0x0001:0x0000 .
 .It Fn mdr_clear_specs
-Tear down the registry.
-Called automatically by
-.Xr mdrd 8 Ns 's
-shutdown path; rarely needed elsewhere.
+Tear down the registry, freeing up its memory.
 .It Fn mdr_spec_base_sz spec extra_bytes
 Return the minimum number of bytes needed to pack a message of
 .Fa spec

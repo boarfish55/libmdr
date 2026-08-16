@@ -105,6 +105,15 @@ max_cert_size = 4096
 
 allowed_mdr_domains = [ 0x00000000 ]
 
+# Where to read the message spec registry from, replacing /etc/mdr.spec and
+# /etc/mdr.spec.d. Meant for running out of a build tree; leave it unset in
+# production. Note that the back-end is still only unveiled the default
+# paths, so add these to backend_unveils too if it needs them.
+#spec_paths = [
+#	"/srv/prog/mdr/mdr.spec"
+#	"/srv/prog/mdr/mdr.spec.d"
+#]
+
 backend_argv = [
 	"/srv/prog/mdr/mdrd_backend_echo"
 	"/srv/prog/mdr/ca/root.pem"

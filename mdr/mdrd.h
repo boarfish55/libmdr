@@ -112,6 +112,7 @@ struct mdrd_conf {
 
 	uint64_t **allowed_mdr_domains;
 	uint64_t   dbg_delay_to_backend_seconds;
+	char     **spec_paths;
 
 	char **backend_argv;
 	char  *backend_uid;

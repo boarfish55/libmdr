@@ -42,7 +42,9 @@ usage()
 	    "'-') for a\n"
 	    "               message with no fields\n"
 	    "  -r           spec file or directory to load instead of "
-	    "the default\n", program);
+	    "the default;\n"
+	    "               repeat to load several, in lexicographic "
+	    "order\n", program);
 }
 
 static unsigned long
@@ -554,8 +556,18 @@ main(int argc, char **argv)
 	const char    *key_path = NULL;
 	const char    *crt_path = NULL;
 	const char    *ca_path = NULL;
-	char          *specs[2] = { NULL, NULL };
+	char         **specs;
+	int            nspecs = 0;
 	struct pmdr    m;
+
+	/*
+	 * -r may be repeated; there cannot be more of them than there are
+	 * arguments, so size the list once and skip growing it. The extra
+	 * slot keeps the NULL terminator calloc() gave us.
+	 */
+	specs = calloc(argc + 1, sizeof(char *));
+	if (specs == NULL)
+		err(1, "calloc");
 
 	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:r:")) != -1) {
 		switch (opt) {
@@ -584,7 +596,7 @@ main(int argc, char **argv)
 			rcvbuf = atoi(optarg);
 			break;
 		case 'r':
-			specs[0] = optarg;
+			specs[nspecs++] = optarg;
 			break;
 		case 'n':
 			repeat = atoi(optarg);
@@ -606,13 +618,15 @@ main(int argc, char **argv)
 	// TODO: no need of a registry, for now. However we may want to print
 	// each field from the spec and render them properly, eventually.
 	if (strcmp(argv[optind], "-") == 0) {
+		free(specs);
 		do_stdin();
 		return 0;
 	}
 
 	/* A message id and a format, at minimum. */
-	if (mdr_load_specs(specs[0] != NULL ? specs : NULL, NULL) == MDR_FAIL)
+	if (mdr_load_specs(nspecs > 0 ? specs : NULL, NULL) == MDR_FAIL)
 		errx(1, "failed to load the spec registry");
+	free(specs);
 
 	m_spec = lookup_spec(argv[optind++]);
 

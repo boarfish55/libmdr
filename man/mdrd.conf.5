@@ -171,6 +171,24 @@ values accepted from clients.
 Messages whose domain is not on the list are rejected with
 .Dv MDR_ERR_NOTSUPP .
 If unset, all domains are allowed.
+.It Sy spec_paths
+Optional list of files and directories to read the message spec registry
+from, replacing the defaults
+.Pq Pa /etc/mdr.spec and Pa /etc/mdr.spec.d .
+Each entry is either a spec file or a directory whose
+.Pa *.spec
+files are read; see
+.Xr mdr.spec 5 .
+Intended for testing against an uninstalled registry, so that a daemon
+can be run from a build tree without touching
+.Pa /etc .
+If unset, the defaults are used.
+.Pp
+Setting this does not change what is unveiled for the back-end, which is
+always the default pair; a back-end that must read an overridden registry
+needs the paths listed in
+.Sy backend_unveils
+as well.
 .It Sy dbg_delay_to_backend_seconds
 Debugging knob that sleeps the listener for the specified number of
 seconds before forwarding each client message, giving an operator time
