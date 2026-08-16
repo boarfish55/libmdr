@@ -64,19 +64,39 @@ speccmp(struct mdr_spec *s1, struct mdr_spec *s2)
 	return 0;
 }
 
-static char *const default_spec_paths[] = { "/etc/mdr.spec.d", NULL };
+static int
+speclabelcmp(struct mdr_spec *s1, struct mdr_spec *s2)
+{
+	return strcmp(s1->label, s2->label);
+}
 
-const struct mdr_spec *mdr_register_spec_internal(struct mdr_def_long *);
+static char *const default_spec_paths[] = {
+	"/etc/mdr.spec",
+	"/etc/mdr.spec.d",
+	NULL
+};
 
+
+/*
+ * Both trees index the same struct mdr_spec allocations: by_id for
+ * dispatching incoming traffic, by_label for name-addressable lookups.
+ * A spec is in both or in neither.
+ */
 static struct {
-	RB_HEAD(mdr_registry_tree, mdr_spec) head;
-	size_t                               count;
-} mdr_registry = { RB_INITIALIZER(&mdr_registry.head), 0 };
+	RB_HEAD(mdr_specs_by_id, mdr_spec)    by_id;
+	RB_HEAD(mdr_specs_by_label, mdr_spec) by_label;
+	size_t                                count;
+} mdr_registry = {
+	RB_INITIALIZER(&mdr_registry.by_id),
+	RB_INITIALIZER(&mdr_registry.by_label),
+	0
+};
 
-/* internal tree; keep its generated symbols out of the exported ABI */
 #pragma GCC visibility push(hidden)
-RB_PROTOTYPE(mdr_registry_tree, mdr_spec, entry, speccmp);
-RB_GENERATE(mdr_registry_tree, mdr_spec, entry, speccmp);
+RB_PROTOTYPE(mdr_specs_by_id, mdr_spec, entry, speccmp);
+RB_GENERATE(mdr_specs_by_id, mdr_spec, entry, speccmp);
+RB_PROTOTYPE(mdr_specs_by_label, mdr_spec, lentry, speclabelcmp);
+RB_GENERATE(mdr_specs_by_label, mdr_spec, lentry, speclabelcmp);
 #pragma GCC visibility pop
 
 
@@ -1379,7 +1399,7 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 int
 mdr_register_builtin_specs(void)
 {
-	return 0;
+	return mdr_load_specs(NULL, NULL);
 }
 
 /* Deprecated. Use mdr_registry_get. No more static spec register. */
@@ -1464,7 +1484,14 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 		}
 	}
 
-	if (RB_INSERT(mdr_registry_tree, &mdr_registry.head, spec) != NULL) {
+	if (RB_INSERT(mdr_specs_by_id, &mdr_registry.by_id, spec) != NULL) {
+		free(spec);
+		errno = EEXIST;
+		return NULL;
+	}
+	if (RB_INSERT(mdr_specs_by_label, &mdr_registry.by_label,
+	    spec) != NULL) {
+		RB_REMOVE(mdr_specs_by_id, &mdr_registry.by_id, spec);
 		free(spec);
 		errno = EEXIST;
 		return NULL;
@@ -1482,7 +1509,25 @@ mdr_get_spec(uint64_t dcv)
 	struct mdr_spec *r;
 
 	key.dcv = dcv;
-	r = RB_FIND(mdr_registry_tree, &mdr_registry.head, &key);
+	r = RB_FIND(mdr_specs_by_id, &mdr_registry.by_id, &key);
+	if (r == NULL)
+		errno = ENOENT;
+	return r;
+}
+
+const struct mdr_spec *
+mdr_get_spec_by_label(const char *label)
+{
+	struct mdr_spec  key;
+	struct mdr_spec *r;
+
+	if (label == NULL) {
+		errno = EINVAL;
+		return NULL;
+	}
+
+	key.label = (char *)label;
+	r = RB_FIND(mdr_specs_by_label, &mdr_registry.by_label, &key);
 	if (r == NULL)
 		errno = ENOENT;
 	return r;
@@ -1506,12 +1551,14 @@ mdr_clear_specs(void)
 {
 	struct mdr_spec *s, *next;
 
-	for (s = RB_MIN(mdr_registry_tree, &mdr_registry.head);
+	for (s = RB_MIN(mdr_specs_by_id, &mdr_registry.by_id);
 	    s != NULL; s = next) {
-		next = RB_NEXT(mdr_registry_tree, &mdr_registry.head, s);
-		RB_REMOVE(mdr_registry_tree, &mdr_registry.head, s);
+		next = RB_NEXT(mdr_specs_by_id, &mdr_registry.by_id, s);
+		RB_REMOVE(mdr_specs_by_id, &mdr_registry.by_id, s);
+		RB_REMOVE(mdr_specs_by_label, &mdr_registry.by_label, s);
 		free(s);
 	}
+	mdr_registry.count = 0;
 }
 
 uint64_t
@@ -3034,10 +3081,10 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 {
 	FTS        *f;
 	FTSENT     *fe;
-	char       *suffix;
 	int         st = 0;
 	char        errmsg[128];
 	const char *spec_name;
+	int         len, r;
 
 	if (paths == NULL)
 		paths = default_spec_paths;
@@ -3051,22 +3098,61 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 
 	errno = 0;
 	while ((fe = fts_read(f))) {
-		suffix = strstr(fe->fts_name, MDR_SPEC_SUFFIX);
-		if (suffix == NULL)
-			continue;
-		if (suffix[strlen(MDR_SPEC_SUFFIX)] != '\0')
-			continue;
-		if (mdr_reg_load_def(fe->fts_path, errfn) == -1) {
+		switch (fe->fts_info) {
+		case FTS_ERR:
+		case FTS_DNR:
+		case FTS_NS:
+			snprintf(errmsg, sizeof(errmsg), "%s: %s",
+			    fe->fts_path, strerror(fe->fts_errno));
+			st = MDR_FAIL;
+			break;
+		case FTS_DC:
 			snprintf(errmsg, sizeof(errmsg),
-			    "mdr_reg_load_def: %s", strerror(errno));
+			    "%s: directory cycle", fe->fts_path);
+			st = MDR_FAIL;
+			break;
+		default:
+			break;
+		}
+		if (st == MDR_FAIL)
+			break;
+
+		/*
+		 * Only leaves are candidates; FTS_NOSTAT reports them as
+		 * FTS_NSOK. Skipping directories keeps us from handing one
+		 * named *.spec to fopen().
+		 */
+		if (fe->fts_info != FTS_F && fe->fts_info != FTS_NSOK)
+			continue;
+
+		len = strlen(fe->fts_name);
+		if (len < strlen(MDR_SPEC_SUFFIX) + 1)
+			continue;
+		if (strcmp(fe->fts_name + (len - strlen(MDR_SPEC_SUFFIX)),
+		    MDR_SPEC_SUFFIX) != 0)
+			continue;
+		if ((r = mdr_reg_load_def(fe->fts_path, errfn)) != 0) {
+			if (r == -1)
+				snprintf(errmsg, sizeof(errmsg),
+				    "mdr_reg_load_def: %s", strerror(errno));
+			else if (r == 2)
+				strlcpy(errmsg, "mdr_reg_load_def: memory "
+				    "exhausted while parsing", sizeof(errmsg));
+			else
+				strlcpy(errmsg, "mdr_reg_load_def: "
+				    "configuration not valid", sizeof(errmsg));
 			st = MDR_FAIL;
 			errno = 0;
 			break;
 		}
+		errno = 0;
 	}
 
-	/* fts_read() failed. */
-	if (errno != 0) {
+	/*
+	 * fts_read() itself failed; errors reported through an FTSENT are
+	 * already handled above and leave errmsg set.
+	 */
+	if (st == 0 && errno != 0) {
 		snprintf(errmsg, sizeof(errmsg),
 		    "fts_read: %s", strerror(errno));
 		st = MDR_FAIL;
@@ -3075,7 +3161,7 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 	fts_close(f);
 	mdr_reg_load_finish();
 	if (st == MDR_FAIL)
-		return st;
+		goto fail;
 
 	if ((mdr_msg_null = mdr_registry_get(MDR_DCV_MDR_NULL)) == NULL) {
 		spec_name = "MDR_DCV_MDR_NULL";

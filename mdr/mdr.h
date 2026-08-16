@@ -85,12 +85,13 @@ struct mdr_spec_field {
 };
 
 struct mdr_spec {
-	RB_ENTRY(mdr_spec)     entry;
+	RB_ENTRY(mdr_spec)     entry;   /* by DCV */
 	char                  *label;
 	uint64_t               dcv;
 	size_t                 vec_size;
 	size_t                 field_count;
 	struct mdr_spec_field *fields;
+	RB_ENTRY(mdr_spec)     lentry;  /* by label */
 };
 
 union mdr_trace_id {
@@ -407,6 +408,7 @@ int            umdr_print(FILE *, const struct umdr *);
 int                    mdr_load_specs(char *const *, void(*)(const char *));
 void                   mdr_clear_specs(void);
 const struct mdr_spec *mdr_get_spec(uint64_t);
+const struct mdr_spec *mdr_get_spec_by_label(const char *);
 
 /* Deprecated */
 int                    mdr_register_builtin_specs(void);
@@ -461,11 +463,11 @@ enum mdr_err_code {
 	MDR_ERR_LOCAL = 1073741824,
 };
 #define MDR_DCV_MDR_TEST           MDR_DCV(0x00000000, 0x0004, 0x0000)
+extern const struct mdr_spec *mdr_msg_null;
 extern const struct mdr_spec *mdr_msg_ping;
 extern const struct mdr_spec *mdr_msg_pong;
 extern const struct mdr_spec *mdr_msg_ok;
 extern const struct mdr_spec *mdr_msg_error;
-extern const struct mdr_spec *mdr_msg_test;
 
 /* Messages exchanged between mdrd and its backend */
 #define MDR_DOMAIN_MDRD          MDR_DCV(0x00000001, 0, 0)

@@ -1,11 +1,14 @@
 OVERVIEW
 ========
-Minimal Data Representation (libmdr) ia a serialization library with
-a minimalist wire format and lightweight parser. It's C-friendly, has no
-definition language and no code generation tool, using instead
-declarations with standard C code in a style reminiscent of
-readv()/writev(). There are no optional fields, instead opting to create
-new message definitions.
+Minimal Data Representation (libmdr) is a serialization library with
+a minimalist wire format and lightweight parser. It's C-friendly and has
+no code generation tool: messages are packed and unpacked through vectors
+of values, in a style reminiscent of readv()/writev(). Message
+definitions live in a plain text registry read at startup,
+/etc/mdr.spec and /etc/mdr.spec.d, in the spirit of /etc/protocols and
+/etc/services, so every program on the system agrees on what a given
+message identifier means without recompiling. See mdr.spec(5). There are
+no optional fields, instead opting to create new message definitions.
 
 The library comes with a daemon that can handle TLS termination and buffer
 messages before passing them to backends over stdin/stdout, similar to

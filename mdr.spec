@@ -2,7 +2,7 @@
 domain 0x00000000 mdr
 domain 0x00000001 mdrd
 domain 0x00000002 fileserve
-domain 0x00000003 mdr-reserved3
+# 0x00000003 belongs to certes; see its certes.spec drop-in.
 domain 0x00000004 mdr-reserved4
 domain 0x00000005 mdr-reserved5
 domain 0x00000006 mdr-reserved6

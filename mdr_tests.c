@@ -33,6 +33,25 @@ const struct mdr_spec *msg_test_6;
  */
 const struct mdr_spec *msg_test_7;
 
+/*
+ * Resolved from mdr.spec by label at startup. Going through the labels
+ * rather than the DCVs keeps this table readable against the spec file,
+ * and fails with the name of whatever is missing.
+ */
+static const struct test_spec {
+	const struct mdr_spec **spec;
+	const char             *label;
+} test_specs[] = {
+	{ &msg_test_0, "mdr.test.0" },
+	{ &msg_test_1, "mdr.test.1" },
+	{ &msg_test_2, "mdr.test.2" },
+	{ &msg_test_3, "mdr.test.3" },
+	{ &msg_test_4, "mdr.test.4" },
+	{ &msg_test_6, "mdr.test.6" },
+	{ &msg_test_7, "mdr.test.7" },
+	{ NULL, NULL }
+};
+
 struct test_status
 {
 	char *msg;
@@ -1062,11 +1081,12 @@ usage()
 int
 main(int argc, char **argv)
 {
-	struct mdr_test    *t;
-	int                 status = 0;
-	char                opt;
-	struct test_status *s;
-	char *const         specs[] = { "mdr.spec", NULL };
+	struct mdr_test          *t;
+	int                       status = 0;
+	char                      opt;
+	struct test_status       *s;
+	const struct test_spec   *ts;
+	char *const               specs[] = { "mdr.spec", NULL };
 
 	while ((opt = getopt(argc, argv, "hd")) != -1) {
 		switch (opt) {
@@ -1088,28 +1108,11 @@ main(int argc, char **argv)
 	}
 
 	if (mdr_load_specs(specs, NULL) == -1)
-		err(1, "mdr_load_specs");
-	if ((msg_test_0 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0000))) == NULL)
-		err(1, "mdr_get_spec");
-	if ((msg_test_1 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0001))) == NULL)
-		err(1, "mdr_get_spec");
-	if ((msg_test_2 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0002))) == NULL)
-		err(1, "mdr_get_spec");
-	if ((msg_test_3 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0003))) == NULL)
-		err(1, "mdr_get_spec");
-	if ((msg_test_4 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0004))) == NULL)
-		err(1, "mdr_get_spec");
-	if ((msg_test_6 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0006))) == NULL)
-		err(1, "mdr_get_spec");
-	if ((msg_test_7 =
-	    mdr_get_spec(MDR_DCV(0x00000000, 0x0004, 0x0007))) == NULL)
-		err(1, "mdr_get_spec");
+		errx(1, "mdr_load_specs");
+	for (ts = test_specs; ts->spec != NULL; ts++) {
+		if ((*ts->spec = mdr_get_spec_by_label(ts->label)) == NULL)
+			errx(1, "mdr_get_spec_by_label: %s", ts->label);
+	}
 
 	for (t = tests; t->fn != NULL; t++) {
 		if (argc == optind && !t->default_set)

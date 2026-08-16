@@ -16,6 +16,9 @@
 #include <mdr/mdr.h>
 #include "mdr_reg.h"
 
+/* Nothing here should is part of the library ABI. */
+#pragma GCC visibility push(hidden)
+
 static int yyparse();
 static int yylex(void);
 
@@ -58,13 +61,10 @@ domainlabelcmp(struct mdr_domain *d1, struct mdr_domain *d2)
 	return strcmp(d1->label, d2->label);
 }
 
-/* internal tree; keep its generated symbols out of the exported ABI */
-#pragma GCC visibility push(hidden)
 RB_PROTOTYPE(mdr_domains_by_id, mdr_domain, ientry, domainidcmp);
 RB_GENERATE(mdr_domains_by_id, mdr_domain, ientry, domainidcmp);
 RB_PROTOTYPE(mdr_domains_by_label, mdr_domain, lentry, domainlabelcmp);
 RB_GENERATE(mdr_domains_by_label, mdr_domain, lentry, domainlabelcmp);
-#pragma GCC visibility pop
 
 static enum {
 	ST_NONE,
@@ -130,7 +130,7 @@ static void (*mdr_reg_error)(const char *) = mdr_reg_error_default;
 	uint64_t hex;
 }
 
-%token ERROR ':' '=' '[' ']' WORD HEX SP NL
+%token ERROR ':' '[' ']' WORD HEX SP NL
 %token <word> WORD
 %token <hex>  HEX
 %start registry
@@ -172,8 +172,6 @@ field :
 	  { if (!mdr_reg_end_rseq()) YYERROR; }
 	;
 %%
-
-extern const struct mdr_spec *mdr_register_spec_internal(struct mdr_def_long *);
 
 static int
 yyerror(const char *fmt, ...)
@@ -308,12 +306,12 @@ read:
 static int
 mdr_reg_new_domain(const char *keyword, uint64_t hex, const char *label)
 {
-	struct mdr_domain *d, *exists;
+	struct mdr_domain *d, *by_id, *by_label, needle;
 	char               errmsg[PATH_MAX + 256];
 
 	if (strcmp(keyword, "domain") != 0) {
 		yyerror("unknown keyword");
-		return ERROR;
+		return 0;
 	}
 
 	if (hex > UINT32_MAX) {
@@ -321,39 +319,48 @@ mdr_reg_new_domain(const char *keyword, uint64_t hex, const char *label)
 		return 0;
 	}
 
+	needle.domain = hex;
+	if (strlcpy(needle.label, label, sizeof(needle.label)) >=
+	    sizeof(needle.label)) {
+		yyerror("domain too long");
+		return 0;
+	}
+
+
+	by_id = RB_FIND(mdr_domains_by_id, &mdr_domains.by_id, &needle);
+	by_label = RB_FIND(mdr_domains_by_label, &mdr_domains.by_label,
+	    &needle);
+
+	/* Check if we just redefined the same domain, which is ok. */
+	if (by_id != NULL && by_id == by_label)
+		return 1;
+
+	if (by_id != NULL) {
+		snprintf(errmsg, sizeof(errmsg),
+		    "domain ID already in use by domain labeled %s in %s",
+		    by_id->label, by_id->def_path);
+		yyerror(errmsg);
+		return 0;
+	}
+
+	if (by_label != NULL) {
+		snprintf(errmsg, sizeof(errmsg),
+		    "domain already defined in %s", by_label->def_path);
+		yyerror(errmsg);
+		return 0;
+	}
+
 	d = malloc(sizeof(struct mdr_domain));
 	if (d == NULL) {
 		yyerror("malloc failed");
-		return ERROR;
+		return 0;
 	}
-
 	strlcpy(d->def_path, reg_path, sizeof(d->def_path));
 	d->domain = hex;
-	if (strlcpy(d->label, label, sizeof(d->label)) >= sizeof(d->label)) {
-		free(d);
-		yyerror("domain too long");
-		return ERROR;
-	}
+	strlcpy(d->label, label, sizeof(d->label));
 
-	exists = RB_INSERT(mdr_domains_by_id, &mdr_domains.by_id, d);
-	if (exists != NULL) {
-		free(d);
-		snprintf(errmsg, sizeof(errmsg),
-		    "domain ID already in use by domain labeled %s in %s",
-		    exists->label, exists->def_path);
-		yyerror(errmsg);
-		return ERROR;
-	}
-
-	exists = RB_INSERT(mdr_domains_by_label, &mdr_domains.by_label, d);
-	if (exists != NULL) {
-		RB_REMOVE(mdr_domains_by_id, &mdr_domains.by_id, d);
-		free(d);
-		snprintf(errmsg, sizeof(errmsg),
-		    "domain already defined in %s", exists->def_path);
-		yyerror(errmsg);
-		return ERROR;
-	}
+	RB_INSERT(mdr_domains_by_id, &mdr_domains.by_id, d);
+	RB_INSERT(mdr_domains_by_label, &mdr_domains.by_label, d);
 
 	return 1;
 }
@@ -391,8 +398,10 @@ mdr_reg_new_spec(uint64_t h1, uint64_t h2, uint64_t h3, const char *label)
 		yyerror(errmsg);
 		return 0;
 	}
+
 	n = strlen(d->label);
-	if (strlen(label) < n || strncmp(d->label, label, n)) {
+	if (strncmp(d->label, label, n) != 0 ||
+	    (label[n] != '\0' && label[n] != '.')) {
 		snprintf(errmsg, sizeof(errmsg),
 		    "message label prefix does not match domain label %s",
 		    d->label);
@@ -508,6 +517,8 @@ mdr_reg_load_def(const char *path, void(*errfn)(const char *))
 
 	if (errfn != NULL)
 		mdr_reg_error = errfn;
+	else
+		mdr_reg_error = mdr_reg_error_default;
 
 	strlcpy(reg_path, path, sizeof(reg_path));
 
@@ -538,3 +549,5 @@ mdr_reg_load_finish(void)
 		free(d);
 	}
 }
+
+#pragma GCC visibility pop

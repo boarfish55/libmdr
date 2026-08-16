@@ -15,6 +15,13 @@
 #include <unistd.h>
 #include <mdr/flatconf.h>
 
+/*
+ * The yacc runtime globals (flatconf_yylval and friends) are scoped to this
+ * file only so don't leak them into libflatconf.so. The public entry points
+ * are defined after the pop.
+ */
+#pragma GCC visibility push(hidden)
+
 static int yyparse();
 static int yylex(void);
 
@@ -93,6 +100,8 @@ values :
 	|
 	;
 %%
+
+#pragma GCC visibility pop
 
 static int
 yyerror(const char *fmt, ...)

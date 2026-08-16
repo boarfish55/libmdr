@@ -31,8 +31,67 @@ usage()
 {
 	printf("%s: [-dhi] [-n <repeat>] [-t <tls target|->] "
 	    "[-B <rcvbuf>] "
+	    "[-r <registry>] "
 	    "[-k <key> -c <cert>] "
-	    "<send domain:code:varian> <format> <args>\n", program);
+	    "<label|domain:code:variant> [format] [args]\n"
+	    "\n"
+	    "  <label>      message label from the spec registry, "
+	    "e.g. mdr.error\n"
+	    "  <d:c:v>      message DCV, decimal or 0x-prefixed hex\n"
+	    "  [format]     ':'-separated field types; omit it (or pass "
+	    "'-') for a\n"
+	    "               message with no fields\n"
+	    "  -r           spec file or directory to load instead of "
+	    "the default\n", program);
+}
+
+static unsigned long
+parse_dcv_part(const char *s, unsigned long max, const char *what)
+{
+	unsigned long  l;
+	char          *end;
+
+	errno = 0;
+	l = strtoul(s, &end, 0);
+	if (errno != 0 || end == s || *end != '\0')
+		errx(1, "invalid %s: %s", what, s);
+	if (l > max)
+		errx(1, "%s out of range: %s", what, s);
+	return l;
+}
+
+static const struct mdr_spec *
+lookup_spec(char *msgcode)
+{
+	const struct mdr_spec *spec;
+	uint32_t               domain;
+	uint16_t               code, variant;
+	char                  *p;
+
+	if (strchr(msgcode, ':') == NULL) {
+		if ((spec = mdr_get_spec_by_label(msgcode)) == NULL)
+			errx(1, "message \"%s\" not found in registry",
+			    msgcode);
+		return spec;
+	}
+
+	if ((p = strtok(msgcode, ":")) == NULL)
+		errx(1, "invalid message id");
+	domain = parse_dcv_part(p, UINT32_MAX, "domain");
+
+	if ((p = strtok(NULL, ":")) == NULL)
+		errx(1, "invalid message id");
+	code = parse_dcv_part(p, UINT16_MAX, "code");
+
+	if ((p = strtok(NULL, ":")) == NULL)
+		errx(1, "invalid message id");
+	variant = parse_dcv_part(p, UINT16_MAX, "variant");
+
+	spec = mdr_get_spec(mdr_mkdcv(domain, code, variant));
+	if (spec == NULL)
+		errx(1, "message (0x%08x:0x%04x:0x%04x) not found in registry",
+		    domain, code, variant);
+	return spec;
 }
 
 static void
@@ -488,20 +547,17 @@ do_stdout(struct pmdr *m)
 int
 main(int argc, char **argv)
 {
-	unsigned long  l;
 	int            opt;
-	uint32_t       domain = 0;
-	uint16_t       code = 0, variant = 0;
-	char          *msgcode, *p;
-	char          *format, *spec, *end;
+	char          *format, *spec;
 	int            count, r;
 	const char    *target = NULL;
 	const char    *key_path = NULL;
 	const char    *crt_path = NULL;
 	const char    *ca_path = NULL;
+	char          *specs[2] = { NULL, NULL };
 	struct pmdr    m;
 
-	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:")) != -1) {
+	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:r:")) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
@@ -527,6 +583,9 @@ main(int argc, char **argv)
 		case 'B':
 			rcvbuf = atoi(optarg);
 			break;
+		case 'r':
+			specs[0] = optarg;
+			break;
 		case 'n':
 			repeat = atoi(optarg);
 			break;
@@ -544,89 +603,71 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	// TODO: no need of a registry, for now. However we may want to print
+	// each field from the spec and render them properly, eventually.
 	if (strcmp(argv[optind], "-") == 0) {
 		do_stdin();
 		return 0;
 	}
 
-	msgcode = argv[optind++];
+	/* A message id and a format, at minimum. */
+	if (mdr_load_specs(specs[0] != NULL ? specs : NULL, NULL) == MDR_FAIL)
+		errx(1, "failed to load the spec registry");
 
-	if ((p = strtok(msgcode, ":")) == NULL) {
-		usage();
-		exit(1);
+	m_spec = lookup_spec(argv[optind++]);
+
+	/*
+	 * The format is optional for a message with no fields; '-' is also
+	 * accepted there, matching how the spec files write it.
+	 */
+	if (optind >= argc) {
+		format = NULL;
+		count = 0;
+	} else {
+		format = argv[optind++];
+		if (strlen(format) < 1) {
+			usage();
+			exit(1);
+		}
+		if (strcmp(format, "-") == 0) {
+			count = 0;
+		} else {
+			for (count = 1, spec = strchr(format, ':');
+			    spec != NULL; count++)
+				spec = strchr(spec + 1, ':');
+		}
 	}
 
-	errno = 0;
-	l = strtoul(p, &end, 10);
-	if (errno || *end != '\0')
-		err(1, "invalid domain");
-
-	domain = l;
-
-	if ((p = strtok(NULL, ":")) == NULL) {
-		usage();
-		exit(1);
-	}
-
-	errno = 0;
-	l = strtoul(p, &end, 10);
-	if (errno || *end != '\0')
-		err(1, "invalid id");
-
-	if (l > UINT16_MAX)
-		errx(1, "code out of range");
-	code = l;
-
-	if ((p = strtok(NULL, ":")) == NULL) {
-		usage();
-		exit(1);
-	}
-
-	errno = 0;
-	l = strtoul(p, &end, 10);
-	if (errno || *end != '\0')
-		err(1, "invalid variant");
-
-	if (l > UINT16_MAX)
-		errx(1, "variant out of range");
-	variant = l;
-
-	format = argv[optind++];
-	if (strlen(format) < 1) {
-		usage();
-		exit(1);
-	}
-
-	for (count = 1, spec = strchr(format, ':'); spec != NULL; count++)
-		spec = strchr(spec + 1, ':');
+	if (count != (int)mdr_spec_vlen(m_spec))
+		errx(1, "%s takes %zu field(s), format has %d",
+		    m_spec->label, mdr_spec_vlen(m_spec), count);
 
 	if (argc - optind != count) {
 		usage();
 		exit(1);
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-		err(1, "mdr_register_builtin_specs");
-	m_spec = mdr_registry_get(mdr_mkdcv(domain, code, variant));
-	if (m_spec == NULL)
-		errx(1, "message (%u:%u:%u) not found", domain, code, variant);
-
 	r = pmdr_init(&m, NULL, 0, MDR_FNONE);
 	if (r == MDR_FAIL)
 		err(1, "mdr_init_pack");
 
-	pack(&m, format, (const char **)argv + optind, argc - optind);
+	if (count > 0)
+		pack(&m, format, (const char **)argv + optind, count);
+	else if (pmdr_pack(&m, m_spec, NULL, 0) == MDR_FAIL)
+		err(1, "pmdr_pack");
 
 	if (target == NULL) {
 		pmdr_print(stdout, &m);
 		pmdr_free(&m);
+		mdr_clear_specs();
 		return 0;
 	} else if (strcmp(target, "-") == 0) {
 		do_stdout(&m);
+		mdr_clear_specs();
 		return 0;
 	}
 
 	do_tls(&m, target, key_path, crt_path, ca_path);
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return 0;
 }

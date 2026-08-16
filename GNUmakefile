@@ -135,11 +135,13 @@ install: all
 	mkdir -p ${DESTDIR}${MANDIR}/man3
 	mkdir -p ${DESTDIR}${MANDIR}/man5
 	mkdir -p ${DESTDIR}${MANDIR}/man8
+	mkdir -p ${DESTDIR}/etc/mdr.spec.d
 
 	install -m 0755 mdrd ${DESTDIR}${SBINDIR}/
 	install -m 0755 mdrc ${DESTDIR}${BINDIR}/
 	install -m 0755 mdrfserve ${DESTDIR}${BINDIR}/
 	install -m 0644 mdr/*.h ${DESTDIR}${INCLUDEDIR}/mdr/
+	install -m 0644 mdr.spec ${DESTDIR}/etc/mdr.spec
 	install -m 0644 libmdr.a ${DESTDIR}${LIBDIR}/
 	install -m 0644 libflatconf.a ${DESTDIR}${LIBDIR}/
 	install -m 0644 libmdr.so.${VERSION} ${DESTDIR}${LIBDIR}/

@@ -13,6 +13,15 @@
 
 #include <mdr/mdr.h>
 
+/*
+ * Spec files loaded by fuzz_register_specs(), relative to the source root:
+ * the harnesses and gen_corpus are always run from there (see the fuzz
+ * targets in GNUmakefile).
+ */
+#define MDR_SPEC_PATH  "mdr.spec"
+#define FUZZ_SPEC_PATH "fuzz/fuzz.spec"
+
+/* Must match the entries in fuzz/fuzz.spec. */
 #define FUZZ_DCV_SCALARS   MDR_DCV(0x00000000, 0x0004, 0x0010)
 #define FUZZ_DCV_ARRAYS    MDR_DCV(0x00000000, 0x0004, 0x0011)
 #define FUZZ_DCV_MDR       MDR_DCV(0x00000000, 0x0004, 0x0012)
@@ -20,9 +29,10 @@
 #define FUZZ_DCV_RSEQ_WIDE MDR_DCV(0x00000000, 0x0004, 0x0014)
 
 /*
- * Registers the built-in specs plus the synthetic ones above. Idempotent:
- * safe to call from LLVMFuzzerInitialize and from gen_corpus main(). Aborts
- * on failure (there is nothing sensible a harness can do without specs).
+ * Loads the shipped and fuzz-local spec files, then resolves the specs
+ * above. Idempotent: safe to call from LLVMFuzzerInitialize and from
+ * gen_corpus main(). Aborts on failure (there is nothing sensible a harness
+ * can do without specs).
  */
 void fuzz_register_specs(void);
 

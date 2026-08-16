@@ -17,8 +17,14 @@ with ASan + UBSan doing the actual bug detection.
   spec goes against any bytes), then walks the result through the public
   accessor API. This is what drives the trusted-length element readers.
 
-Shared message shapes live in `fuzz_specs.{h,c}` so the corpus generator and
-the unpack harness stay in sync.
+Shared message shapes live in `fuzz.spec` so the corpus generator and the
+unpack harness stay in sync. `fuzz_specs.{h,c}` loads that file alongside the
+shipped `mdr.spec` and resolves each DCV through `mdr_get_spec()`; the
+`FUZZ_DCV_*` macros in `fuzz_specs.h` must match the entries in `fuzz.spec`.
+
+Both paths are relative to the source root, so the harnesses and
+`gen_corpus` must be run from there — which is what the `fuzz*` targets in
+`GNUmakefile` do.
 
 ## Build
 

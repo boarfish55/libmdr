@@ -111,6 +111,7 @@ install: all
 	install -o root -g bin -m 0444 README.md ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 LICENSE ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 mdrd.conf.sample ${PREFIX}/share/doc/libmdr/
+	install -o root -g bin -m 0444 mdr.spec ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 man/*.3 ${PREFIX}/man/man3/
 	install -o root -g bin -m 0444 man/*.5 ${PREFIX}/man/man5/
 	install -o root -g bin -m 0444 man/*.8 ${PREFIX}/man/man8/

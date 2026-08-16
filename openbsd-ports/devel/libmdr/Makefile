@@ -44,6 +44,12 @@ do-install:
 	${INSTALL_DATA} ${WRKBUILD}/mdrd_backend_echo.c ${PREFIX}/share/doc/libmdr/
 	${INSTALL_DATA} ${WRKBUILD}/mdrd_backend_fileserve.c ${PREFIX}/share/doc/libmdr/
 
+	# The spec registry is installed as a sample; @sample in the PLIST
+	# places it at ${SYSCONFDIR}/mdr.spec and creates the drop-in
+	# directory, so the package never writes to /etc itself.
+	${INSTALL_DATA_DIR} ${PREFIX}/share/examples/libmdr/
+	${INSTALL_DATA} ${WRKBUILD}/mdr.spec ${PREFIX}/share/examples/libmdr/
+
 	${INSTALL_DATA_DIR} ${PREFIX}/man/man3
 	${INSTALL_DATA} ${WRKBUILD}/man/*.3 ${PREFIX}/man/man3/
 	${INSTALL_DATA_DIR} ${PREFIX}/man/man5

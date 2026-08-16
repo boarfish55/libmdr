@@ -422,32 +422,25 @@ table of
 .Pq Vt u32 id , Vt string name
 pairs of unknown length.
 .Pp
-The template is declared in the spec type list by bracketing its fields
-between
-.Dv MDR_RSEQ
+The template is declared in the spec's field list by bracketing its
+fields between
+.Sq \&[
 and
-.Dv MDR_END_RSEQ :
+.Sq \&] :
 .Bd -literal -offset indent
-static struct mdr_def my_table_def = {
-	MY_DCV_TABLE,
-	"my.table",
-	{
-		MDR_U32,                  /* a leading scalar */
-		MDR_RSEQ,
-		    MDR_U32,              /* row: id   */
-		    MDR_S,                /* row: name */
-		MDR_END_RSEQ,
-		MDR_LAST
-	}
-};
+domain 0x12345678 my
+
+0x12345678:0x0002:0x0000 my.table u32:generation,[u32:id,s:name]
 .Ed
 .Pp
+Here
+.Va generation
+is a leading scalar and the bracketed pair forms the row template.
 Sequences may not be nested, and every
-.Dv MDR_RSEQ
+.Sq \&[
 must be balanced by a later
-.Dv MDR_END_RSEQ ;
-.Fn mdr_register_spec
-rejects an unbalanced or nested spec with
+.Sq \&] ;
+loading a spec file with an unbalanced or nested sequence fails with
 .Er EINVAL .
 The entire bracketed block counts as a
 .Em single
@@ -758,40 +751,83 @@ Use
 .Fn mdr_fill
 directly for non-blocking input.
 .Sh SPEC REGISTRY
-Messages are looked up by
-.Sy DCV
-through a process-global registry, so a receiver can dispatch incoming
-traffic without prior knowledge of the spec the sender used.
+Specs are not defined in code.
+They are read at startup from
+.Xr mdr.spec 5
+files and held in a process-global registry keyed by
+.Sy DCV ,
+so a receiver can dispatch incoming traffic without prior knowledge of
+the spec the sender used.
 .Bl -tag -width "mdr_register_builtin_specs"
-.It Fn mdr_register_spec def
-Register a
-.Vt struct mdr_def
-.Pq DCV, label, and a NUL-terminated array of Vt enum mdr_type
-in the registry, returning the resulting
-.Vt struct mdr_spec * .
-Registration is one-shot; calling twice with the same DCV is an error.
-.It Fn mdr_registry_get dcv
-Look up a previously registered spec by its
+.It Fn mdr_load_specs paths errfn
+Parse every
+.Pa *.spec
+file reachable from the
+.Dv NULL Ns -terminated
+.Fa paths
+array and register what they declare.
+Each element may be a file or a directory, which is walked recursively;
+files are loaded in lexicographic order of their names.
+If
+.Fa paths
+is
+.Dv NULL ,
+the default set is used:
+.Pa /etc/mdr.spec
+followed by
+.Pa /etc/mdr.spec.d .
+.Pp
+On success the built-in message pointers
+.Pq Fn mdr_msg_ping , Fn mdr_msg_error , No and the rest
+are resolved and 0 is returned.
+On failure
+.Dv MDR_FAIL
+is returned and nothing should be assumed about the state of the
+registry.
+Parse diagnostics, which carry the offending file and line, are passed to
+.Fa errfn ;
+if it is
+.Dv NULL
+they go to
+.Xr stderr 3
+through
+.Xr warnx 3 .
+.Pp
+This must be called before any thread is created and, in a daemon, before
+.Xr chroot 2 ,
+.Xr unveil 2
+or
+.Xr pledge 2
+close off access to the spec files.
+The library never loads them on its own.
+.It Fn mdr_get_spec dcv
+Look up a registered spec by its
 .Sy DCV ,
 or return
-.Dv NULL .
-.It Fn mdr_register_builtin_specs
-Register the specs for the built-in messages
-.Po
-.Fn mdr_msg_ping ,
-.Fn mdr_msg_pong ,
-.Fn mdr_msg_ok ,
-.Fn mdr_msg_error ,
-.Fn mdr_msg_test ,
-plus the messages used between
-.Xr mdrd 8
-and its back-end
-.Pc .
-Idempotent.
-.It Fn mdr_registry_clear
+.Dv NULL
+with
+.Va errno
+set to
+.Er ENOENT .
+.It Fn mdr_get_spec_by_label label
+Look up a registered spec by its label, or return
+.Dv NULL
+with
+.Va errno
+set to
+.Er ENOENT .
+The registry is indexed by label as well as by
+.Sy DCV ,
+so labels are unique across it: a spec file declaring a label already in
+use fails to load.
+This is what lets a tool accept
+.Ql fileserve.get
+where the wire carries
+.Ql 0x00000002:0x0001:0x0000 .
+.It Fn mdr_clear_specs
 Tear down the registry.
 Called automatically by
-.Xr mdrd 8 's
+.Xr mdrd 8 Ns 's
 shutdown path; rarely needed elsewhere.
 .It Fn mdr_spec_base_sz spec extra_bytes
 Return the minimum number of bytes needed to pack a message of
@@ -818,64 +854,69 @@ types its template spans
 .Pq see Sx REPEATED SEQUENCES .
 .El
 .Pp
-A typical application defines its message specs as static
-.Vt struct mdr_def
-literals, declares a global pointer to receive each registered
-.Vt struct mdr_spec * ,
-and registers them at startup:
+A typical application ships a spec file describing its messages, which is
+installed into
+.Pa /etc/mdr.spec.d :
+.Bd -literal -offset indent
+domain 0x12345678 my
+
+0x12345678:0x0001:0x0000 my.login s:user,b:token,au32:caps
+0x12345678:0x0001:0x0001 my.login.reply u64:session_id
+.Ed
+.Pp
+It then declares a global pointer for each message it uses and resolves
+them once, at startup:
 .Bd -literal -offset indent
 #define MY_DOMAIN          0x12345678
 #define MY_DCV_LOGIN       MDR_DCV(MY_DOMAIN, 0x0001, 0x0000)
 #define MY_DCV_LOGIN_REPLY MDR_DCV(MY_DOMAIN, 0x0001, 0x0001)
 
-static struct mdr_def my_login_def = {
-	MY_DCV_LOGIN,
-	"my.login",
-	{
-		MDR_S,    /* username */
-		MDR_B,    /* auth token */
-		MDR_AU32, /* requested capability ids */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *my_msg_login;
-
-static struct mdr_def my_login_reply_def = {
-	MY_DCV_LOGIN_REPLY,
-	"my.login.reply",
-	{
-		MDR_U64,  /* session id */
-		MDR_LAST
-	}
-};
 const struct mdr_spec *my_msg_login_reply;
 
-int
-my_register_specs(void)
+static void
+my_spec_err(const char *msg)
 {
-	if (mdr_register_builtin_specs() == MDR_FAIL)
+	warnx("%s", msg);
+}
+
+int
+my_load_specs(void)
+{
+	if (mdr_load_specs(NULL, my_spec_err) == MDR_FAIL)
 		return -1;
-	if ((my_msg_login =
-	     mdr_register_spec(&my_login_def)) == NULL ||
+	if ((my_msg_login = mdr_get_spec(MY_DCV_LOGIN)) == NULL ||
 	    (my_msg_login_reply =
-	     mdr_register_spec(&my_login_reply_def)) == NULL)
+	     mdr_get_spec(MY_DCV_LOGIN_REPLY)) == NULL)
 		return -1;
 	return 0;
 }
 .Ed
 .Pp
-The type list inside each
-.Vt struct mdr_def
-is terminated by
-.Dv MDR_LAST .
-Once registered, the resulting spec pointer is passed to
+The resulting spec pointer is passed to
 .Fn pmdr_pack
 on the sender side and either looked up via
-.Fn mdr_registry_get
+.Fn mdr_get_spec
 .Pq for type-dispatched receivers
 or passed directly to
 .Fn umdr_unpack
 on the receiver side.
+.Pp
+The
+.Fn mdr_register_spec ,
+.Fn mdr_register_builtin_specs ,
+.Fn mdr_registry_get
+and
+.Fn mdr_registry_clear
+functions are deprecated wrappers kept for source compatibility.
+.Fn mdr_register_builtin_specs
+is equivalent to
+.Fn mdr_load_specs NULL NULL ,
+and
+.Fn mdr_register_spec
+no longer registers anything: it looks its argument's
+.Sy DCV
+up in the registry.
 .Sh ERRORS
 Functions in
 .Nm
@@ -908,10 +949,15 @@ handle is not safe to use from multiple threads concurrently.
 Concurrent use of independent handles, including against different
 buffers, is safe.
 The spec registry is read-mostly and is safe to consult from multiple
-threads after all specs have been registered.
+threads once
+.Fn mdr_load_specs
+has returned.
+Loading itself is not thread-safe: call it once, before any thread is
+created.
 .Sh SEE ALSO
 .Xr mdrd_recv 3 ,
 .Xr tlsev 3 ,
+.Xr mdr.spec 5 ,
 .Xr mdrd 8
 .Sh HISTORY
 .Nm
