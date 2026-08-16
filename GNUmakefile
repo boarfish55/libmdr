@@ -142,6 +142,7 @@ install: all
 	install -m 0755 mdrfserve ${DESTDIR}${BINDIR}/
 	install -m 0644 mdr/*.h ${DESTDIR}${INCLUDEDIR}/mdr/
 	install -m 0644 mdr.spec ${DESTDIR}/etc/mdr.spec
+	install -m 0644 mdr.spec.d/README ${DESTDIR}/etc/mdr.spec.d/README
 	install -m 0644 libmdr.a ${DESTDIR}${LIBDIR}/
 	install -m 0644 libflatconf.a ${DESTDIR}${LIBDIR}/
 	install -m 0644 libmdr.so.${VERSION} ${DESTDIR}${LIBDIR}/

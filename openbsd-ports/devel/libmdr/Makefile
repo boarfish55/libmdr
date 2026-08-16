@@ -46,9 +46,13 @@ do-install:
 
 	# The spec registry is installed as a sample; @sample in the PLIST
 	# places it at ${SYSCONFDIR}/mdr.spec and creates the drop-in
-	# directory, so the package never writes to /etc itself.
+	# directory, so the package never writes to /etc itself. The README
+	# is a sample too, so an operator who edits it keeps their copy.
 	${INSTALL_DATA_DIR} ${PREFIX}/share/examples/libmdr/
 	${INSTALL_DATA} ${WRKBUILD}/mdr.spec ${PREFIX}/share/examples/libmdr/
+	${INSTALL_DATA_DIR} ${PREFIX}/share/examples/libmdr/mdr.spec.d/
+	${INSTALL_DATA} ${WRKBUILD}/mdr.spec.d/README \
+		${PREFIX}/share/examples/libmdr/mdr.spec.d/
 
 	${INSTALL_DATA_DIR} ${PREFIX}/man/man3
 	${INSTALL_DATA} ${WRKBUILD}/man/*.3 ${PREFIX}/man/man3/

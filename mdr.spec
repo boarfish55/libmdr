@@ -1,22 +1,45 @@
+# MDR spec definitions
+#
+# Every spec entry names a 32-bit domain, which must be declared before it
+# is used, either earlier in the same file or in a file loaded earlier:
+#
+# 	domain 0x12345678 mydomain
+#
+# 	# Domain:Code:Variant (DCV)  Label           Spec
+# 	0x12345678:0x0001:0x0000     mydomain.login  s:user,b:token
+# 	0x12345678:0x0002:0x0000     mydomain.ping   -
+#
+# Domains 0x00000000 through 0x0000000F are reserved for mdr itself.
+#
+# Domains with the high bit set, 0x80000000 and above, are reserved for
+# private use. Numbers in that half are never assigned to distributed
+# software, so a locally written program can take one without any risk of
+# colliding with a domain that arrives later in a package. They carry no
+# guarantee of uniqueness beyond the site that chose them, so anything
+# meant to be distributed must allocate outside that half. To get a domain
+# added to the public registry, contact <plalonde@overnet.ca> to get it
+# added to this file and provide an email or URL as a reference.
+#
 # domain <domain> <label>
 domain 0x00000000 mdr
 domain 0x00000001 mdrd
 domain 0x00000002 fileserve
-# 0x00000003 belongs to certes; see its certes.spec drop-in.
-domain 0x00000004 mdr-reserved4
-domain 0x00000005 mdr-reserved5
-domain 0x00000006 mdr-reserved6
-domain 0x00000007 mdr-reserved7
-domain 0x00000008 mdr-reserved8
-domain 0x00000009 mdr-reserved9
-domain 0x0000000A mdr-reservedA
-domain 0x0000000B mdr-reservedB
-domain 0x0000000C mdr-reservedC
-domain 0x0000000D mdr-reservedD
-domain 0x0000000E mdr-reservedE
-domain 0x0000000F mdr-reservedF
+domain 0x00000003 certes         # Ref.: https://www.overnet.ca/
+domain 0x00000004 MDR_RESERVED_4
+domain 0x00000005 MDR_RESERVED_5
+domain 0x00000006 MDR_RESERVED_6
+domain 0x00000007 MDR_RESERVED_7
+domain 0x00000008 MDR_RESERVED_8
+domain 0x00000009 MDR_RESERVED_9
+domain 0x0000000A MDR_RESERVED_A
+domain 0x0000000B MDR_RESERVED_B
+domain 0x0000000C MDR_RESERVED_C
+domain 0x0000000D MDR_RESERVED_D
+domain 0x0000000E MDR_RESERVED_E
+domain 0x0000000F MDR_RESERVED_F
 
-# Domain:Code:Variant Label Spec
+# <Domain:Code:Variant> <Label> <Spec>
+#
 # MDR
 0x00000000:0x0000:0x0000 mdr.null -
 0x00000000:0x0001:0x0000 mdr.ping -

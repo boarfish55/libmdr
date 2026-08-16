@@ -24,6 +24,7 @@ static int yylex(void);
 
 static char  reg_path[PATH_MAX + 1];
 static int   lineno = 1;
+static int   midline = 0;
 static FILE *reg;
 static char  buf[PATH_MAX + 1];
 static char *bufp = buf;
@@ -130,7 +131,7 @@ static void (*mdr_reg_error)(const char *) = mdr_reg_error_default;
 	uint64_t hex;
 }
 
-%token ERROR ':' '[' ']' WORD HEX SP NL
+%token ERROR ':' '[' ']' WORD HEX SP NL COMMENT
 %token <word> WORD
 %token <hex>  HEX
 %start registry
@@ -140,20 +141,26 @@ registry :
 	specs
 	;
 specs :
-	spec specs 
+	spec specs
 	|
 	;
 spec :
 	WORD SP HEX SP WORD
-	{ if (!mdr_reg_new_domain($1, $3, $5)) YYERROR; } NL { lineno++; }
+	  { if (!mdr_reg_new_domain($1, $3, $5)) YYABORT; }
+	  spec_end
 	| HEX ':' HEX ':' HEX SP WORD SP
-	  { if (!mdr_reg_new_spec($1, $3, $5, $7)) YYERROR; }
+	  { if (!mdr_reg_new_spec($1, $3, $5, $7)) YYABORT; }
 	  fields
-	  { if (!mdr_reg_save_spec()) YYERROR; }
-	  NL { lineno++; }
-	| NL { lineno++; }
-	| ERROR
-	{ YYABORT; }
+	  { if (!mdr_reg_save_spec()) YYABORT; }
+	  spec_end
+	| spec_end
+	| ERROR { YYABORT; }
+	;
+spec_end :
+	NL { lineno++; midline = 0; }
+	| SP NL { lineno++; midline = 0; }
+	| SP COMMENT NL { lineno++; midline = 0; }
+	| COMMENT NL { lineno++; midline = 0; }
 	;
 fields :
 	field ',' fields
@@ -162,30 +169,45 @@ fields :
 	;
 field :
 	WORD ':' WORD
-	{ if (!mdr_reg_add_field($1, $3)) YYERROR; }
+	  { if (!mdr_reg_add_field($1, $3)) YYABORT; }
 	| WORD
-	{ if (!mdr_reg_add_field($1, NULL)) YYERROR; }
+	  { if (!mdr_reg_add_field($1, NULL)) YYABORT; }
 	| '['
-	  { if (!mdr_reg_start_rseq()) YYERROR; }
+	  { if (!mdr_reg_start_rseq()) YYABORT; }
 	  fields
 	  ']'
-	  { if (!mdr_reg_end_rseq()) YYERROR; }
+	  { if (!mdr_reg_end_rseq()) YYABORT; }
 	;
 %%
 
 static int
 yyerror(const char *fmt, ...)
 {
-	char    linefmt[LINE_MAX];
-	char    msg[LINE_MAX];
+	char    body[256];
+	char    msg[PATH_MAX + sizeof(body) + 128];
 	va_list ap;
 
-	snprintf(linefmt, sizeof(linefmt), "mdr_reg: %s at line %d",
-	    fmt, lineno);
 	va_start(ap, fmt);
-	vsnprintf(msg, sizeof(msg), linefmt, ap);
+	vsnprintf(body, sizeof(body), fmt, ap);
 	va_end(ap);
+
+	snprintf(msg, sizeof(msg), "mdr_reg: %s:%d: %s",
+	    reg_path, lineno, body);
 	mdr_reg_error(msg);
+	return 0;
+}
+
+static int
+lex_eof(void)
+{
+	if (ferror(reg)) {
+		yyerror("%s", strerror(errno));
+		return ERROR;
+	}
+	if (midline) {
+		yyerror("no newline at the end of the file");
+		return ERROR;
+	}
 	return 0;
 }
 
@@ -200,24 +222,28 @@ read:
 		return ERROR;
 	}
 
+	errno = 0;
 	c = getc(reg);
+	if (c == EOF)
+		return lex_eof();
+	midline = 1;
+	/*
+	 * Make sure ungetc() below is only called once for an iteration so
+	 * we can rely on the guaranteed non-failure for single-char pushback.
+	 */
 
 	switch (state) {
 	case ST_COMMENT:
-		if (c == EOF)
-			return (ferror(reg)) ? ERROR : 0;
-
 		if (c == '\n') {
-			if (ungetc(c, reg) == EOF)
-				return (ferror(reg)) ? ERROR : 0;
+			ungetc(c, reg);
 			state = ST_NONE;
+			return COMMENT;
 		}
 		goto read;
 	case ST_SP:
 		if (c != ' ' && c != '\t') {
+			ungetc(c, reg);
 			state = ST_NONE;
-			if (ungetc(c, reg) == EOF)
-				return (ferror(reg)) ? ERROR : 0;
 			return SP;
 		}
 		goto read;
@@ -232,8 +258,7 @@ read:
 			}
 			bufp = buf;
 			state = ST_NONE;
-			if (ungetc(c, reg) == EOF)
-				return (ferror(reg)) ? ERROR : 0;
+			ungetc(c, reg);
 			return WORD;
 		}
 		*bufp++ = c;
@@ -246,8 +271,7 @@ read:
 		}
 
 		state = ST_NONE;
-		if (c != EOF && ungetc(c, reg) == EOF)
-			return (ferror(reg)) ? ERROR : 0;
+		ungetc(c, reg);
 		*bufp = '\0';
 		if (strlen(buf) < 3 || buf[1] != 'x') {
 			yyerror("invalid hex");
@@ -264,9 +288,6 @@ read:
 		return HEX;
 	case ST_NONE:
 	default:
-		if (c == EOF)
-			return (ferror(reg)) ? ERROR : 0;
-
 		if (c == '\n')
 			return NL;
 
@@ -285,15 +306,13 @@ read:
 
 		if (isalpha(c)) {
 			state = ST_WORD;
-			if (ungetc(c, reg) == EOF)
-				return (ferror(reg)) ? ERROR : 0;
+			ungetc(c, reg);
 			goto read;
 		}
 
 		if (c == '0') {
 			state = ST_HEX;
-			if (ungetc(c, reg) == EOF)
-				return (ferror(reg)) ? ERROR : 0;
+			ungetc(c, reg);
 			goto read;
 		}
 
@@ -307,7 +326,6 @@ static int
 mdr_reg_new_domain(const char *keyword, uint64_t hex, const char *label)
 {
 	struct mdr_domain *d, *by_id, *by_label, needle;
-	char               errmsg[PATH_MAX + 256];
 
 	if (strcmp(keyword, "domain") != 0) {
 		yyerror("unknown keyword");
@@ -336,17 +354,13 @@ mdr_reg_new_domain(const char *keyword, uint64_t hex, const char *label)
 		return 1;
 
 	if (by_id != NULL) {
-		snprintf(errmsg, sizeof(errmsg),
-		    "domain ID already in use by domain labeled %s in %s",
+		yyerror("domain ID already in use by domain labeled %s in %s",
 		    by_id->label, by_id->def_path);
-		yyerror(errmsg);
 		return 0;
 	}
 
 	if (by_label != NULL) {
-		snprintf(errmsg, sizeof(errmsg),
-		    "domain already defined in %s", by_label->def_path);
-		yyerror(errmsg);
+		yyerror("domain already defined in %s", by_label->def_path);
 		return 0;
 	}
 
@@ -370,7 +384,6 @@ mdr_reg_new_spec(uint64_t h1, uint64_t h2, uint64_t h3, const char *label)
 {
 	struct mdr_domain *d, needle;
 	int                n;
-	char               errmsg[256];
 
 	if (reg_entry.fields != NULL) {
 		free(reg_entry.fields);
@@ -393,19 +406,15 @@ mdr_reg_new_spec(uint64_t h1, uint64_t h2, uint64_t h3, const char *label)
 	needle.domain = h1;
 	d = RB_FIND(mdr_domains_by_id, &mdr_domains.by_id, &needle);
 	if (d == NULL) {
-		snprintf(errmsg, sizeof(errmsg),
-		    "unknown domain ID 0x%" PRIx64, h1);
-		yyerror(errmsg);
+		yyerror("unknown domain ID 0x%" PRIx64, h1);
 		return 0;
 	}
 
 	n = strlen(d->label);
 	if (strncmp(d->label, label, n) != 0 ||
 	    (label[n] != '\0' && label[n] != '.')) {
-		snprintf(errmsg, sizeof(errmsg),
-		    "message label prefix does not match domain label %s",
+		yyerror("message label prefix does not match domain label %s",
 		    d->label);
-		yyerror(errmsg);
 		return 0;
 	}
 
@@ -490,14 +499,11 @@ mdr_reg_add_field(const char *type, const char *label)
 static int
 mdr_reg_save_spec()
 {
-	char errmsg[256];
-
 	if (mdr_register_spec_internal(&reg_entry) == NULL) {
 		if (errno == EEXIST) {
 			yyerror("spec DCV or label already exists");
 		} else {
-			strerror_r(errno, errmsg, sizeof(errmsg));
-			yyerror(errmsg);
+			yyerror("%s", strerror(errno));
 		}
 		return 0;
 	}
@@ -514,6 +520,8 @@ mdr_reg_load_def(const char *path, void(*errfn)(const char *))
 	state = ST_NONE;
 	bufp = buf;
 	lineno = 1;
+	midline = 0;
+	in_rseq = 0;
 
 	if (errfn != NULL)
 		mdr_reg_error = errfn;
