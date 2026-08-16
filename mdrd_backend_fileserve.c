@@ -557,8 +557,8 @@ main(int argc, char **argv)
 
 	xlog_init2(PROGRAM, LOG_USER, NULL, NULL, 1);
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-                err(1, "mdr_register_builtin_specs");
+	if (mdr_load_specs(NULL, NULL) == MDR_FAIL)
+		errx(1, "failed to load the mdr spec registry");
 
 	if ((ctx = X509_STORE_CTX_new()) == NULL) {
 		xlog(LOG_ERR, NULL, "X509_STORE_CTX_init: %s",
@@ -596,6 +596,6 @@ main(int argc, char **argv)
 	process_messages();
 	X509_STORE_CTX_free(ctx);
 	X509_STORE_free(store);
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return 0;
 }

@@ -622,7 +622,7 @@ cleanup()
 	SSL_CTX_free(ssl_ctx);
 	tlsev_destroy(&listener);
 	mdrd_client_shutdown();
-	mdr_registry_clear();
+	mdr_clear_specs();
 	flatconf_free(flatconf_vars);
 	if (counter_pipes != NULL)
 		free(counter_pipes);
@@ -1458,8 +1458,8 @@ main(int argc, char **argv)
 		errx(1, "unknown command");
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-                err(1, "mdr_register_builtin_specs");
+	if (mdr_load_specs(NULL, NULL) == MDR_FAIL)
+		errx(1, "failed to load the mdr spec registry");
 
 	if (mdrd_conf.backend_argv == NULL)
 		errx(1, "no backend_argv specified");

@@ -177,6 +177,35 @@ Base registry, shipped with
 .It Pa /etc/mdr.spec.d
 Drop-in directory for application specs.
 .El
+.Pp
+Both paths are available to C as
+.Dv MDR_SPEC_PATH
+and
+.Dv MDR_SPEC_DIR .
+.Sh PRIVILEGE SEPARATION
+The registry is read from the filesystem, so a program that confines
+itself must still be able to reach it when
+.Fn mdr_load_specs
+runs.
+Load the specs before
+.Xr chroot 2 ,
+before dropping privileges, and before
+.Xr unveil 2
+or
+.Xr pledge 2
+close off the paths above.
+.Pp
+On
+.Ox ,
+.Xr unveil 2
+is preserved across
+.Xr execve 2 ,
+so a process spawned by a confined parent inherits its restrictions and
+must have both paths unveiled for reading even though it opens them
+itself.
+.Xr mdrd 8
+does this for its back-ends automatically; see
+.Xr mdrd.conf 5 .
 .Sh EXAMPLES
 A drop-in declaring a small application domain:
 .Bd -literal -offset indent

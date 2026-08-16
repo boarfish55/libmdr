@@ -71,8 +71,8 @@ speclabelcmp(struct mdr_spec *s1, struct mdr_spec *s2)
 }
 
 static char *const default_spec_paths[] = {
-	"/etc/mdr.spec",
-	"/etc/mdr.spec.d",
+	MDR_SPEC_PATH,
+	MDR_SPEC_DIR,
 	NULL
 };
 

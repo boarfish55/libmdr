@@ -196,6 +196,22 @@ List of
 entries passed to
 .Xr unveil 2
 before the back-end is exec'd.
+.Pp
+These are in addition to a fixed set the daemon always unveils, which
+covers what any program needs to start
+.Pq Pa /dev/null , the dynamic linker, the password databases
+plus the spec registry,
+.Pa /etc/mdr.spec
+and
+.Pa /etc/mdr.spec.d .
+The registry is included because
+.Xr unveil 2
+is preserved across
+.Xr execve 2 ,
+so a back-end inherits this set and would otherwise be unable to read
+the specs it needs to decode any message.
+There is no need to list it in
+.Sy backend_unveils .
 .El
 .Sh FILES
 .Bl -tag -width Pa
@@ -203,8 +219,11 @@ before the back-end is exec'd.
 Default configuration file.
 .It Pa /etc/examples/mdrd.conf.sample
 Annotated sample configuration shipped with the distribution.
+.It Pa /etc/mdr.spec , Pa /etc/mdr.spec.d
+Message spec registry, read at start-up and unveiled for back-ends.
 .El
 .Sh SEE ALSO
+.Xr mdr.spec 5 ,
 .Xr mdrd 8 ,
 .Xr pledge 2 ,
 .Xr unveil 2

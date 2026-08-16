@@ -366,8 +366,8 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-		err(1, "mdr_register_builtin_specs");
+	if (mdr_load_specs(NULL, NULL) == MDR_FAIL)
+		errx(1, "failed to load the mdr spec registry");
 
 	if ((p = strchr(argv[optind], ':'))) {
 		op_put = 0;
@@ -386,6 +386,6 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return 0;
 }

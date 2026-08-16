@@ -25,6 +25,12 @@ struct mdr_def {
 #define MDR_LABEL_MAX_LENGTH  128
 #define MDR_SPEC_SUFFIX       ".spec"
 
+/*
+ * Default location for the base MDR spec and drop-in directory.
+ */
+#define MDR_SPEC_PATH         "/etc/mdr.spec"
+#define MDR_SPEC_DIR          "/etc/mdr.spec.d"
+
 struct mdr_def_field {
 	uint8_t type;
 	char    label[MDR_LABEL_MAX_LENGTH + 1];

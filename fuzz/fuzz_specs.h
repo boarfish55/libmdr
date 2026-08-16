@@ -18,7 +18,7 @@
  * the harnesses and gen_corpus are always run from there (see the fuzz
  * targets in GNUmakefile).
  */
-#define MDR_SPEC_PATH  "mdr.spec"
+#define BASE_SPEC_PATH "mdr.spec"
 #define FUZZ_SPEC_PATH "fuzz/fuzz.spec"
 
 /* Must match the entries in fuzz/fuzz.spec. */

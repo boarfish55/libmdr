@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <mdr/mdr.h>
 #include <mdr/util.h>
 #include <mdr/xlog.h>
 
@@ -300,6 +301,18 @@ spawnproc_init(struct spawnproc *sp, int nochdir, const char *execpromises,
 		    unveil("/usr/lib", "r") == -1 ||
 		    unveil("/usr/local/lib", "r") == -1) {
 			xlog_strerror(LOG_ERR, errno, "%s: unveil", __func__);
+			_exit(1);
+		}
+
+		/*
+		 * Most programs linking libmdr read the spec registry at
+		 * startup so we should allow them here. Either path may
+		 * legitimately be absent so we tolerate ENOENT.
+		 */
+		if ((unveil(MDR_SPEC_PATH, "r") == -1 && errno != ENOENT) ||
+		    (unveil(MDR_SPEC_DIR, "r") == -1 && errno != ENOENT)) {
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: unveil: mdr spec registry", __func__);
 			_exit(1);
 		}
 		for (i = 0; perms[i] != NULL; i++) {

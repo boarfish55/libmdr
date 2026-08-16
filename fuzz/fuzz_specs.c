@@ -33,7 +33,7 @@ fuzz_register_specs(void)
 {
 	static int  done = 0;
 	size_t      n = 0;
-	char *const specs[] = { MDR_SPEC_PATH, FUZZ_SPEC_PATH, NULL };
+	char *const specs[] = { BASE_SPEC_PATH, FUZZ_SPEC_PATH, NULL };
 
 	if (done)
 		return;
