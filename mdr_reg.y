@@ -75,47 +75,6 @@ static enum {
 	ST_COMMENT
 } state = ST_NONE;
 
-static const char *type_names[] = {
-	"",    /* 0 is not a type */
-
-	"u8",
-	"u16",
-	"u32",
-	"u64",
-
-	"i8",
-	"i16",
-	"i32",
-	"i64",
-
-	"f32",
-	"f64",
-
-	"s",
-	"b",
-	"m",
-	"rsvb",
-
-	"au8",
-	"au16",
-	"au32",
-	"au64",
-
-	"ai8",
-	"ai16",
-	"ai32",
-	"ai64",
-
-	"af32",
-	"af64",
-
-	"as",
-	"am",
-
-	"",
-	""
-};
-
 static struct mdr_def_long reg_entry = { 0, "", NULL, 0, 0 };
 
 static void
@@ -486,13 +445,27 @@ mdr_reg_end_rseq()
 static int
 mdr_reg_add_field(const char *type, const char *label)
 {
-	int i;
+	int         i;
+	const char *name;
 
-	for (i = MDR_U8; type_names[i][0] != '\0'; i++) {
-		if (strcmp(type_names[i], type) == 0)
-			return mdr_reg_add_field_by_type(i, label);
+	for (i = MDR_U8; i < MDR_LAST; i++) {
+		if ((name = mdr_type_name(i)) == NULL)
+			continue;
+		if (strcmp(name, type) != 0)
+			continue;
+
+		/*
+		 * Some types may not be used in a spec. MDR_RSVB is MDR_B
+		 * on the wire, and RSEQ/END_RSEQ is specified by '[' and ']'.
+		 */
+		if (i == MDR_RSVB || i == MDR_RSEQ || i == MDR_END_RSEQ) {
+			yyerror("type \"%s\" cannot be used in a spec", type);
+			return 0;
+		}
+
+		return mdr_reg_add_field_by_type(i, label);
 	}
-	yyerror("unknown type");
+	yyerror("unknown type \"%s\"", type);
 	return 0;
 }
 

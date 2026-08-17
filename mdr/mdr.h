@@ -350,7 +350,7 @@ int32_t  umdr_vec_ai64(struct umdr_vec_ah *, int64_t *, int32_t);
 int32_t  umdr_vec_af32(struct umdr_vec_ah *, float *, int32_t);
 int32_t  umdr_vec_af64(struct umdr_vec_ah *, double *, int32_t);
 int32_t  umdr_vec_as(struct umdr_vec_ah *, const char **, int32_t);
-int32_t  umdr_vec_am(struct umdr_vec_ah *, struct mdr *, int32_t);
+int32_t  umdr_vec_am(struct umdr_vec_ah *, struct umdr *, int32_t);
 int32_t  umdr_rseq(struct umdr_rseq_h *, struct umdr_vec *, int32_t);
 
 #define MDR_FAIL -1
@@ -424,6 +424,7 @@ void                   mdr_registry_clear(void);
 
 uint64_t               mdr_spec_base_sz(const struct mdr_spec *, uint64_t);
 size_t                 mdr_spec_vlen(const struct mdr_spec *);
+const char            *mdr_type_name(uint8_t);
 
 #define MDR_DCV(domain, code, variant) \
     (((uint64_t)(domain) << 32) | ((uint64_t)(code) << 16) | (uint64_t)(variant))

@@ -76,6 +76,60 @@ static char *const default_spec_paths[] = {
 	NULL
 };
 
+/*
+ * Indexed by enum mdr_type. These are the names the spec registry uses,
+ * so mdr.spec(5) and anything rendering a decoded message agree on how a
+ * type is spelled.
+ */
+static const char *type_names[] = {
+	"",    /* 0 is not a type */
+
+	"u8",
+	"u16",
+	"u32",
+	"u64",
+
+	"i8",
+	"i16",
+	"i32",
+	"i64",
+
+	"f32",
+	"f64",
+
+	"s",
+	"b",
+	"m",
+	"rsvb",
+
+	"au8",
+	"au16",
+	"au32",
+	"au64",
+
+	"ai8",
+	"ai16",
+	"ai32",
+	"ai64",
+
+	"af32",
+	"af64",
+
+	"as",
+	"am",
+
+	"rseq",
+	"end_rseq"
+};
+
+const char *
+mdr_type_name(uint8_t type)
+{
+	if (type < MDR_U8 || type > MDR_END_RSEQ)
+		return NULL;
+	return type_names[type];
+}
+
 
 /*
  * Both trees index the same struct mdr_spec allocations: by_id for
@@ -1424,6 +1478,15 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 	}
 
 	for (n = 0; n < def->field_count; n++) {
+		/*
+		 * MDR_RSVB only makes sense during packing and is not
+		 * a real field type. On the wire it is really MDR_B.
+		 */
+		if (def->fields[n].type == MDR_RSVB) {
+			errno = EINVAL;
+			return NULL;
+		}
+
 		if (!in_repeat) {
 			if (def->fields[n].type == MDR_END_RSEQ) {
 				errno = EINVAL;
@@ -2940,7 +3003,7 @@ umdr_vec_as(struct umdr_vec_ah *h, const char **dst,
 }
 
 int32_t
-umdr_vec_am(struct umdr_vec_ah *h, struct mdr *dst, int32_t maxlen)
+umdr_vec_am(struct umdr_vec_ah *h, struct umdr *dst, int32_t maxlen)
 {
 	return umdr_vec_asm(h, MDR_M, dst, maxlen);
 }

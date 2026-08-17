@@ -77,7 +77,7 @@ fuzz_walk(struct umdr_vec *uv, size_t n, int depth)
 	size_t          i;
 	int32_t         got, j;
 	struct umdr     nested;
-	struct mdr      am[UV_MAX];
+	struct umdr     am[UV_MAX];
 	struct umdr_vec rows[UV_MAX];
 
 	/* Cap recursion so a crafted nesting depth can't overflow our stack. */
@@ -93,10 +93,8 @@ fuzz_walk(struct umdr_vec *uv, size_t n, int depth)
 
 		case MDR_AM:
 			got = umdr_vec_am(&uv[i].v.am, am, UV_MAX);
-			for (j = 0; got != MDR_FAIL && j < got; j++) {
-				nested.m = am[j];
-				umdr_print(sink, &nested);
-			}
+			for (j = 0; got != MDR_FAIL && j < got; j++)
+				umdr_print(sink, &am[j]);
 			break;
 
 		case MDR_RSEQ:

@@ -169,12 +169,15 @@ Floating point.
 NUL-terminated string.
 .It Sy b
 Byte blob.
+A program packing one may reserve the space and fill it afterwards
+.Pq Dv MDR_RSVB in Xr mdr 3 ;
+that is a choice made at pack time and the field is still declared
+.Sy b
+here.
 .It Sy m
 Nested
 .Nm mdr
 message.
-.It Sy rsvb
-Reserved space, written by the packer and skipped by the unpacker.
 .It Sy au8 au16 au32 au64
 Arrays of unsigned integers.
 .It Sy ai8 ai16 ai32 ai64
