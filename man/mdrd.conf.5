@@ -35,7 +35,7 @@ on the
 command line.
 .Sh PROCESS
 .Bl -tag -width Ds
-.It Sy uid Ns , Sy gid
+.It Sy uid , Sy gid
 User and group the daemon switches to after binding its listen sockets.
 .It Sy enable_coredumps
 Whether to permit core dumps after privilege drop.
@@ -125,7 +125,7 @@ for client traffic in a prefork process is roughly
 .Sy max_clients
 \(mu 2 \(mu
 .Sy max_queued_bytes .
-.It Sy socket_timeout_min Ns , Sy socket_timeout_max
+.It Sy socket_timeout_min , Sy socket_timeout_max
 Bounds in seconds on the per-connection idle timeout.
 The effective timeout scales linearly between these two values as the
 listener fills up: at full load, idle clients are reaped after
@@ -143,7 +143,7 @@ Recommended.
 Sets
 .Dv SO_DEBUG
 on the listening socket.
-.It Sy rcvbuf Ns , Sy sndbuf
+.It Sy rcvbuf , Sy sndbuf
 .Dv SO_RCVBUF
 and
 .Dv SO_SNDBUF
@@ -200,7 +200,7 @@ Leave at 0 in production.
 .It Sy backend_argv
 Command line of the back-end process to spawn, given as a list whose
 first element is the executable.
-.It Sy backend_uid Ns , Sy backend_gid
+.It Sy backend_uid , Sy backend_gid
 User and group the back-end runs as.
 .It Sy backend_promises
 .Pq OpenBSD only
@@ -241,10 +241,10 @@ Annotated sample configuration shipped with the distribution.
 Message spec registry, read at start-up and unveiled for back-ends.
 .El
 .Sh SEE ALSO
-.Xr mdr.spec 5 ,
-.Xr mdrd 8 ,
 .Xr pledge 2 ,
-.Xr unveil 2
+.Xr unveil 2 ,
+.Xr mdr.spec 5 ,
+.Xr mdrd 8
 .Sh HISTORY
 .Nm
 first appeared in

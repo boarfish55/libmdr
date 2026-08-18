@@ -1119,44 +1119,174 @@ mdr_trace_id(const struct mdr *m)
 	return m->trace_id;
 }
 
+#define MDR_PRINT_FLD_WIDTH  16
+#define MDR_PRINT_CONT_INDENT (4 + MDR_PRINT_FLD_WIDTH + 2)
+
+static void
+mdr_print_bytes(FILE *out, const void *bytes, uint64_t sz)
+{
+	const uint8_t *p = bytes;
+	uint64_t       i;
+
+	fprintf(out, "%" PRIu64 " byte(s)", sz);
+	for (i = 0; i < sz; i++) {
+		if (i % 16 == 0)
+			fprintf(out, "\n%*s", MDR_PRINT_CONT_INDENT - 1, "");
+		fprintf(out, " %02x", p[i]);
+	}
+	fprintf(out, "\n");
+}
+
 static int
 mdr_print(FILE *out, const struct mdr *m)
 {
-	const char    *b;
-	int            i;
-	const uint8_t *trace_id, *t;
+	const char            *b;
+	int                    i;
+	const uint8_t         *trace_id, *t;
+	const struct mdr_spec *spec;
+	size_t                 n = 0, fi, f;
+	char                   field[MDR_LABEL_MAX_LENGTH + 16];
 
-	fprintf(out, "  size:        %" PRIu64 "\n", mdr_size(m));
-	fprintf(out, "  domain:      %u\n", mdr_domain(m));
-	fprintf(out, "  code:        %u\n", mdr_code(m));
-	fprintf(out, "  variant:     %u\n", mdr_variant(m));
+	spec = mdr_get_spec(mdr_dcv(m));
+
+	fprintf(out, "  %-18s: %" PRIu64 "\n",
+	    "Size", mdr_size(m));
+	if (spec == NULL)
+		fprintf(out, "  %-18s: 0x%08x:0x%04x:0x%04x\n",
+		    "DCV", mdr_domain(m), mdr_code(m), mdr_variant(m));
+	else
+		fprintf(out, "  %-18s: 0x%08x:0x%04x:0x%04x / %s\n",
+		    "DCV/label", mdr_domain(m), mdr_code(m),
+		    mdr_variant(m), spec->label);
 	if (mdr_features(m) & MDR_FTAILBYTES)
-		fprintf(out, "  tail bytes:  %" PRIu64 "\n",
-		    mdr_tail_bytes(m, NULL));
+		fprintf(out, "  %-18s: %" PRIu64 "\n",
+		    "Tail bytes", mdr_tail_bytes(m, NULL));
 	if (mdr_features(m) & MDR_FSTREAMID)
-		fprintf(out, "  stream ID:  %" PRIu64 "\n", mdr_stream_id(m));
+		fprintf(out, "  %-18s: %" PRIu64 "\n",
+		    "Stream ID", mdr_stream_id(m));
 	if (mdr_features(m) & MDR_FACCTID)
-		fprintf(out, "  accounting ID:  %" PRIu64 "\n", mdr_acct_id(m));
+		fprintf(out, "  %-18s: %" PRIu64 "\n",
+		    "Accounting ID", mdr_acct_id(m));
 	if (mdr_features(m) & MDR_FTRACEID) {
-		fprintf(out, "  trace ID:  ");
+		fprintf(out, "  %-18s: ", "Trace ID");
 		trace_id = mdr_trace_id(m);
 		for (i = 0, t = trace_id; i < 16; i++, t++)
-			fprintf(out, "  trace ID: %x", *t);
+			fprintf(out, "%02x", *t);
 		fprintf(out, "\n");
 	}
 	fprintf(out, "\n");
-	fprintf(out, "  payload (%" PRIu64 " bytes):\n",
+	fprintf(out, "  Payload (%" PRIu64 " bytes):\n",
 	    mdr_size(m) - mdr_hdr_size(mdr_features(m)));
 
-	for (b = m->buf + mdr_hdr_size(mdr_features(m)), i = 0;
-	    b - (char *)m->buf < MIN(mdr_size(m), m->buf_sz);
-	    b++, i++) {
-		if (i % 8 == 0)
-			fprintf(out, "\n   ");
-		else if (i % 4 == 0)
-			fprintf(out, " ");
-		fprintf(out, " %02x", (unsigned char)*b);
+	if (spec == NULL) {
+		for (b = m->buf + mdr_hdr_size(mdr_features(m)), i = 0;
+		    b - (char *)m->buf < MIN(mdr_size(m), m->buf_sz);
+		    b++, i++) {
+			if (i % 8 == 0)
+				fprintf(out, "\n   ");
+			else if (i % 4 == 0)
+				fprintf(out, " ");
+			fprintf(out, " %02x", (unsigned char)*b);
+		}
+		fprintf(out, "\n");
+		return 0;
 	}
+
+	if ((n = mdr_spec_vlen(spec)) == 0) {
+		fprintf(out, "\n    (no fields)\n\n");
+		return 0;
+	}
+
+	struct umdr_vec uv[n];
+	struct umdr     um;
+
+	if (umdr_init(&um, m->buf, mdr_size(m), MDR_FALL) == MDR_FAIL) {
+		warn("umdr_init");
+		return MDR_FAIL;
+	}
+	if (umdr_unpack(&um, spec, uv, n) == MDR_FAIL) {
+		warn("umdr_unpack");
+		return MDR_FAIL;
+	}
+
+	fprintf(out, "\n");
+
+	/*
+	 * fi indexes the unpacked vector, f the spec fields. They advance
+	 * together except across a repeated sequence, which spans several
+	 * spec fields but a single vector slot.
+	 */
+	for (fi = 0, f = 0; fi < n && f < spec->field_count; fi++, f++) {
+		if (spec->fields[f].label == NULL)
+			snprintf(field, sizeof(field), "%s:[%zu]",
+			    mdr_type_name(spec->fields[f].type), fi);
+		else
+			snprintf(field, sizeof(field), "%s:%s",
+			    mdr_type_name(spec->fields[f].type),
+			    spec->fields[f].label);
+
+		fprintf(out, "    %-*s: ", MDR_PRINT_FLD_WIDTH, field);
+
+		switch (uv[fi].type) {
+		case MDR_U8:
+			fprintf(out, "%u\n", uv[fi].v.u8);
+			break;
+		case MDR_U16:
+			fprintf(out, "%u\n", uv[fi].v.u16);
+			break;
+		case MDR_U32:
+			fprintf(out, "%" PRIu32 "\n", uv[fi].v.u32);
+			break;
+		case MDR_U64:
+			fprintf(out, "%" PRIu64 "\n", uv[fi].v.u64);
+			break;
+		case MDR_I8:
+			fprintf(out, "%d\n", uv[fi].v.i8);
+			break;
+		case MDR_I16:
+			fprintf(out, "%d\n", uv[fi].v.i16);
+			break;
+		case MDR_I32:
+			fprintf(out, "%" PRId32 "\n", uv[fi].v.i32);
+			break;
+		case MDR_I64:
+			fprintf(out, "%" PRId64 "\n", uv[fi].v.i64);
+			break;
+		/*
+		 * Enough digits to read the value back unchanged; this is
+		 * a wire dump, not a report.
+		 */
+		case MDR_F32:
+			fprintf(out, "%.9g\n", uv[fi].v.f32);
+			break;
+		case MDR_F64:
+			fprintf(out, "%.17g\n", uv[fi].v.f64);
+			break;
+		case MDR_S:
+			/*
+			 * The unpacker has already verified the terminator,
+			 * so this is a C string.
+			 */
+			// TODO: wrap
+			fprintf(out, "%s\n", uv[fi].v.s.bytes);
+			break;
+		case MDR_B:
+			mdr_print_bytes(out, uv[fi].v.b.bytes, uv[fi].v.b.sz);
+			break;
+		// TODO: missing arrays and RSEQ.
+		default:
+			fprintf(out, "<%s not rendered yet>\n",
+			    mdr_type_name(uv[fi].type));
+			break;
+		}
+
+		if (spec->fields[f].type == MDR_RSEQ) {
+			while (f < spec->field_count &&
+			    spec->fields[f].type != MDR_END_RSEQ)
+				f++;
+		}
+	}
+
 	fprintf(out, "\n");
 	return 0;
 }

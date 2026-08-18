@@ -742,3 +742,63 @@ clock_gettime_x(clockid_t clockid, struct timespec *tp)
 		abort();
 	}
 }
+
+static int
+hexval(int c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	errno = EINVAL;
+	return -1;
+}
+
+/*
+ * Decode a hex string into at most dst_sz bytes. A few formats are
+ * allowed:
+ *
+ *   x01x02x03 - 3 bytes
+ *   010203    - 3 bytes, same thing
+ *   0x010203  - same
+ *
+ */
+ssize_t
+hex2bin(uint8_t *dst, size_t dst_sz, const char *src)
+{
+	size_t      i;
+	int         hi, lo, xform;
+	const char *p = src;
+
+	if (dst == NULL || src == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	if (p[0] == '0' && p[1] == 'x')
+		p += 2;
+
+	xform = (*p == 'x');
+
+	for (i = 0; *p != '\0'; i++) {
+		if (i >= dst_sz) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+
+		if (xform && *p++ != 'x') {
+			errno = EINVAL;
+			return -1;
+		}
+
+		if ((hi = hexval(*p++)) == -1)
+			return -1;
+		if ((lo = hexval(*p++)) == -1)
+			return -1;
+
+		dst[i] = (hi << 4) | lo;
+	}
+	return i;
+}

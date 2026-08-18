@@ -16,6 +16,7 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <mdr/mdr.h>
+#include <mdr/util.h>
 
 const char            *program = "mdrc";
 const struct mdr_spec *m_spec;
@@ -30,9 +31,10 @@ static void
 usage()
 {
 	printf("%s: [-dhi] [-n <repeat>] [-t <tls target|->] "
-	    "[-B <rcvbuf>] "
+	    "[-B <rcvbuf>] [-D <delay>] "
 	    "[-r <registry>] "
-	    "[-k <key> -c <cert>] "
+	    "[-k <key> -c <cert>] [-C <ca>] "
+	    "[-S <stream id>] [-A <accounting id>] [-T <trace id>] "
 	    "<label|domain:code:variant> [format] [args]\n"
 	    "\n"
 	    "  <label>      message label from the spec registry, "
@@ -44,7 +46,20 @@ usage()
 	    "  -r           spec file or directory to load instead of "
 	    "the default;\n"
 	    "               repeat to load several, in lexicographic "
-	    "order\n", program);
+	    "order\n"
+	    "  -S           set the stream ID, decimal or 0x-prefixed hex\n"
+	    "  -A           set the accounting ID, decimal or 0x-prefixed "
+	    "hex\n"
+	    "  -T           set the 16-byte trace ID, as 32 hex digits; "
+	    "the bytes may\n"
+	    "               be written plain, 0x-prefixed, or each one "
+	    "prefixed by 'x'\n"
+	    "\n"
+	    "A single '-' in place of the message reads messages from "
+	    "standard input\n"
+	    "and prints them; '-t -' writes the packed message to standard "
+	    "output.\n",
+	    program);
 }
 
 static unsigned long
@@ -139,11 +154,15 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 		if (*p != ':' && *p != '\0')
 			continue;
 
-		if (strlcpy(spbuf, prev,
-		    (((p - prev) + 1) < sizeof(spbuf))
-		    ? ((p - prev) + 1)
-		    : sizeof(spbuf)) >= sizeof(spbuf))
+		/*
+		 * strlcpy() reports the length of the whole source, which
+		 * here is the rest of the format, so the token length has
+		 * to be checked on its own.
+		 */
+		if ((size_t)(p - prev) >= sizeof(spbuf))
 			errx(1, "invalid format spec");
+		memcpy(spbuf, prev, p - prev);
+		spbuf[p - prev] = '\0';
 
 		if (strcmp(spbuf, "m") == 0) {
 			for (i = 0, bytes_p = *a;
@@ -450,7 +469,12 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 			 * We re-init everytime in case our buffer
 			 * moved after realloc() below.
 			 */
-			if (umdr_init(&reply, buf, len, MDR_FNONE)
+			/*
+			 * MDR_FALL: this is a debugging client, so accept
+			 * and display whatever features a message carries
+			 * rather than rejecting it.
+			 */
+			if (umdr_init(&reply, buf, len, MDR_FALL)
 			    == MDR_FAIL) {
 				if (errno == EAGAIN)
 					continue;
@@ -500,7 +524,12 @@ do_stdin()
 			}
 
 			len += r;
-			if (umdr_init(&reply, buf, len, MDR_FNONE)
+			/*
+			 * MDR_FALL: this is a debugging client, so accept
+			 * and display whatever features a message carries
+			 * rather than rejecting it.
+			 */
+			if (umdr_init(&reply, buf, len, MDR_FALL)
 			    == MDR_FAIL) {
 				if (errno == EAGAIN)
 					continue;
@@ -549,16 +578,21 @@ do_stdout(struct pmdr *m)
 int
 main(int argc, char **argv)
 {
-	int            opt;
-	char          *format, *spec;
-	int            count, r;
-	const char    *target = NULL;
-	const char    *key_path = NULL;
-	const char    *crt_path = NULL;
-	const char    *ca_path = NULL;
-	char         **specs;
-	int            nspecs = 0;
-	struct pmdr    m;
+	int                  opt;
+	char                *format, *spec;
+	int                  count, r;
+	const char          *target = NULL;
+	const char          *key_path = NULL;
+	const char          *crt_path = NULL;
+	const char          *ca_path = NULL;
+	char               **specs;
+	int                  nspecs = 0;
+	struct pmdr          m;
+	uint32_t             features = MDR_FNONE;
+	uint64_t             stream_id;
+	uint64_t             acct_id;
+	union mdr_trace_id   trace_id;
+	const char          *trace_id_s;
 
 	/*
 	 * -r may be repeated; there cannot be more of them than there are
@@ -569,7 +603,7 @@ main(int argc, char **argv)
 	if (specs == NULL)
 		err(1, "calloc");
 
-	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:r:")) != -1) {
+	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:r:S:A:T:")) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
@@ -604,6 +638,18 @@ main(int argc, char **argv)
 		case 'i':
 			insecure = 1;
 			break;
+		case 'S':
+			features |= MDR_FSTREAMID;
+			stream_id = strtoul(optarg, NULL, 0);
+			break;
+		case 'A':
+			features |= MDR_FACCTID;
+			acct_id = strtoul(optarg, NULL, 0);
+			break;
+		case 'T':
+			features |= MDR_FTRACEID;
+			trace_id_s = optarg;
+			break;
 		default:
 			usage();
 			exit(1);
@@ -615,18 +661,14 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	// TODO: no need of a registry, for now. However we may want to print
-	// each field from the spec and render them properly, eventually.
-	if (strcmp(argv[optind], "-") == 0) {
-		free(specs);
-		do_stdin();
-		return 0;
-	}
-
-	/* A message id and a format, at minimum. */
 	if (mdr_load_specs(nspecs > 0 ? specs : NULL, NULL) == MDR_FAIL)
 		errx(1, "failed to load the spec registry");
 	free(specs);
+
+	if (strcmp(argv[optind], "-") == 0) {
+		do_stdin();
+		return 0;
+	}
 
 	m_spec = lookup_spec(argv[optind++]);
 
@@ -661,9 +703,19 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	r = pmdr_init(&m, NULL, 0, MDR_FNONE);
+	r = pmdr_init(&m, NULL, 0, features);
 	if (r == MDR_FAIL)
 		err(1, "mdr_init_pack");
+	if (features & MDR_FSTREAMID)
+		pmdr_set_stream_id(&m, stream_id);
+	if (features & MDR_FACCTID)
+		pmdr_set_acct_id(&m, acct_id);
+	if (features & MDR_FTRACEID) {
+		if (hex2bin(trace_id.u8, sizeof(trace_id.u8), trace_id_s)
+		    != sizeof(trace_id.u8))
+			errx(1, "trace ID must be 16 bytes (32 hex digits)");
+		pmdr_set_trace_id(&m, &trace_id);
+	}
 
 	if (count > 0)
 		pack(&m, format, (const char **)argv + optind, count);

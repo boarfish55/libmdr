@@ -7,6 +7,7 @@
 #define MDR_UTIL_H
 
 #include <sys/types.h>
+#include <stdint.h>
 #include <time.h>
 #include <mdr/xlog.h>
 
@@ -36,6 +37,8 @@ void   clock_gettime_x(clockid_t, struct timespec *);
 
 char **strarray_alloc(size_t, size_t);
 char **strarray_add(char **, const char *);
+
+ssize_t hex2bin(uint8_t *, size_t, const char *);
 
 __END_DECLS
 

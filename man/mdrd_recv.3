@@ -96,7 +96,8 @@ The client's message is forwarded intact, so any
 the client set travels with it and can be read from
 .Fa mrh\->msg
 with
-.Xr umdr_stream_id 3 .
+.Fn umdr_stream_id
+.Pq Xr mdr 3 .
 mdrd itself is agnostic to it: it neither inspects nor acts on the
 .Sy stream_id ,
 and back-pressure is always applied to the whole session
@@ -106,7 +107,8 @@ A back-end that wants to run several client operations concurrently
 over one session is therefore responsible for demultiplexing them by
 .Sy stream_id
 and for echoing it onto each reply with
-.Xr pmdr_set_stream_id 3
+.Fn pmdr_set_stream_id
+.Pq Xr mdr 3
 so the client can correlate responses.
 .It Dv MDR_DCV_MDRD_BECLOSE
 mdrd reports the client has closed.
@@ -295,7 +297,9 @@ set
 .Po typically from
 .Xr write 2
 or
-.Xr pmdr_pack 3
+.Fn pmdr_pack ,
+see
+.Xr mdr 3
 .Pc .
 .Pp
 .Fn mdrd_purge_all_sessions

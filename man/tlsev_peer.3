@@ -110,11 +110,13 @@ and needs to resolve it to a session.
 returns the
 .Vt "struct tlsev *"
 associated with an
-.Xr SSL_CTX 3
+.Vt X509_STORE_CTX
 certificate-verification context, by extracting the
 .Vt "SSL *"
 from
 .Fa ctx
+with
+.Xr X509_STORE_CTX_get_ex_data 3
 and consulting per-session external data set by the listener.
 This is the canonical way to recover the session pointer from inside a
 .Xr SSL_CTX_set_verify 3
@@ -137,10 +139,11 @@ when the requested information is not available.
 None of these functions set
 .Va errno .
 .Sh SEE ALSO
+.Xr SSL_CTX_set_verify 3 ,
 .Xr tlsev_init 3 ,
 .Xr tlsev_reply 3 ,
 .Xr tlsev_set_socket_timeouts 3 ,
-.Xr SSL_CTX_set_verify 3 ,
+.Xr X509_STORE_CTX_get_ex_data 3 ,
 .Xr X509_up_ref 3
 .Sh HISTORY
 The

@@ -18,7 +18,8 @@ is a compact, self-framed binary message format used by the
 service and its back-ends to exchange typed application messages.
 It is designed to be cheap to encode and decode, to allow incremental
 parsing from a stream, and to evolve safely as messages gain new
-fields. Message specifications (specs) are defined in flat files as
+fields.
+Message specifications (specs) are defined in flat files as
 described in
 .Xr mdr.spec 5 .
 .Sh MESSAGE HEADER
@@ -107,6 +108,13 @@ Both vectors carry the value in a tagged union accessed through their
 member.
 The union member that must be used for any given type is dictated by
 the type tag.
+.Pp
+.Fn mdr_type_name
+turns any of these constants into the name
+.Xr mdr.spec 5
+uses for it, which is what a program printing a decoded message should
+display; see
+.Sx SPEC REGISTRY .
 .Bl -tag -width "MDR_AS / MDR_AM"
 .It Dv MDR_U8 , Dv MDR_U16 , Dv MDR_U32 , Dv MDR_U64
 Unsigned integers of the named bit width.
@@ -852,6 +860,30 @@ or
 A repeated sequence counts as a single field regardless of how many
 types its template spans
 .Pq see Sx REPEATED SEQUENCES .
+.It Fn mdr_type_name type
+Return the name of an
+.Vt enum mdr_type
+value as
+.Xr mdr.spec 5
+spells it, such as
+.Ql u32 ,
+.Ql b
+or
+.Ql as .
+.Dv NULL
+is returned if
+.Fa type
+is not one of the
+.Vt enum mdr_type
+constants.
+The returned string is static and must not be freed.
+.Pp
+This is the same table the spec parser matches against, so a tool that
+renders a decoded message names its types exactly as the spec file that
+described it does.
+Every constant has a name, including the three a spec file cannot write
+.Pq Dv MDR_RSVB , Dv MDR_RSEQ No and Dv MDR_END_RSEQ ,
+so that diagnostics can name them too.
 .El
 .Pp
 A typical application ships a spec file describing its messages, which is

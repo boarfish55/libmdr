@@ -17,7 +17,7 @@ MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o \
 MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o util.o xlog.o mdr_reg.o
 MDRD_OBJS = mdrd.o idxheap.o idxdllist.o flatconf.o mdr.o mdr_mdrd.o mdrd_client.o \
 	    tlsev.o util.o xlog.o mdr_reg.o
-MDRC_OBJS = mdrc.o mdr.o mdr_reg.o
+MDRC_OBJS = mdrc.o mdr.o mdr_reg.o util.o xlog.o
 MDRFSERVE_OBJS = mdrfserve.o mdr.o mdr_reg.o
 BE_ECHO_OBJS = mdrd_backend_echo.o idxdllist.o mdr.o mdr_mdrd.o xlog.o util.o \
 	       mdr_reg.o

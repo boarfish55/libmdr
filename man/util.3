@@ -11,14 +11,19 @@
 .Nm drop_privileges ,
 .Nm readall ,
 .Nm writeall ,
+.Nm preadall ,
+.Nm pwriteall ,
 .Nm close_x ,
+.Nm clock_gettime_x ,
 .Nm spawn ,
 .Nm spawnproc_init ,
 .Nm spawnproc_exec ,
 .Nm spawnproc_close ,
 .Nm strarray_alloc ,
-.Nm strarray_add
-.Nd assorted process, I/O, and string-array helpers used by mdr
+.Nm strarray_add ,
+.Nm hex2bin
+.Nd assorted process, I/O, string-array, and hex-decoding helpers used
+by mdr
 .Sh SYNOPSIS
 .In mdr/util.h
 .Ft int
@@ -29,9 +34,15 @@
 .Fn readall "int fd" "void *buf" "size_t count"
 .Ft ssize_t
 .Fn writeall "int fd" "const void *buf" "size_t count"
+.Ft ssize_t
+.Fn preadall "int fd" "void *buf" "size_t count" "off_t offset"
+.Ft ssize_t
+.Fn pwriteall "int fd" "const void *buf" "size_t count" "off_t offset"
 .Fn CLOSE_X "fd"
 .Ft void
 .Fn close_x "int fd" "const char *fd_name" "const char *fn" "int line"
+.Ft void
+.Fn clock_gettime_x "clockid_t clockid" "struct timespec *tp"
 .Ft int
 .Fo spawn
 .Fa "char *const argv[]"
@@ -61,16 +72,19 @@
 .Fn strarray_alloc "size_t n" "size_t len"
 .Ft "char **"
 .Fn strarray_add "char **a" "const char *str"
+.Ft ssize_t
+.Fn hex2bin "uint8_t *dst" "size_t dst_sz" "const char *src"
 .Sh DESCRIPTION
 .Nm util
 collects small routines that
 .Sy mdr
 needs in more than one component but that are not specific to any one
 of them: daemonisation, privilege drop, robust read/write loops, a
-small process-spawning helper, and a string-array container suitable
+small process-spawning helper, a string-array container suitable
 for building
 .Xr execv 3
-argument lists.
+argument lists, and a decoder for hex strings given on a command line
+or in a configuration file.
 .Sh DAEMONIZATION
 .Fn daemonize
 turns the caller into a conventional Unix daemon.
@@ -203,11 +217,40 @@ bytes have been written, retrying on
 .Er EINTR .
 Short writes never escape the function.
 .Pp
-Both are intended for use on blocking file descriptors, typically the
-control pipes between forked components of a service.
+.Fn preadall
+and
+.Fn pwriteall
+are the positional forms, looping over
+.Xr pread 2
+and
+.Xr pwrite 2
+at
+.Fa offset
+and advancing it by the number of bytes already transferred.
+They behave exactly as their non-positional counterparts otherwise,
+including the
+.Er EINTR
+retry and, for
+.Fn preadall ,
+the short count on end-of-file.
+Neither disturbs the descriptor's file offset, so they are the ones to
+use on a descriptor shared with another component.
+.Pp
+All four are intended for use on blocking file descriptors, typically
+the control pipes between forked components of a service, or a regular
+file.
 They make no provision for non-blocking sockets and should not be used
 where the descriptor may return
 .Er EAGAIN .
+.Sh CHECKED WRAPPERS
+Two wrappers exist for calls whose failure a caller has no useful way
+to handle.
+Both are named with an
+.Sq _x
+suffix, which in
+.Sy mdr
+marks a function that reports a failure itself rather than returning it
+to the caller.
 .Pp
 .Fn close_x
 is a wrapper around
@@ -229,6 +272,23 @@ write only
 .Fn CLOSE_X fd .
 The intent is to make accidentally-ignored close errors easy to find
 in logs.
+Execution continues either way; a failed
+.Xr close 2
+is reported, not acted upon.
+.Pp
+.Fn clock_gettime_x
+wraps
+.Xr clock_gettime 2 .
+A failure means the caller asked for a clock the system does not
+support, or passed a bad pointer \(em neither of which a running
+service can sensibly continue past \(em so it is logged at
+.Dv LOG_CRIT
+and the process is terminated with
+.Xr abort 3 .
+On success
+.Fa tp
+is filled in as by
+.Xr clock_gettime 2 .
 .Sh SPAWNING CHILD PROCESSES
 .Fn spawn
 forks a child that executes
@@ -405,6 +465,53 @@ is left untouched and
 is returned, with
 .Va errno
 set by the underlying allocator.
+.Sh HEX STRINGS
+.Fn hex2bin
+decodes the hex string
+.Fa src
+into at most
+.Fa dst_sz
+bytes at
+.Fa dst .
+Three spellings are accepted:
+.Bl -tag -width "0x010203" -compact
+.It Sy 010203
+A plain run of hex digits.
+.It Sy 0x010203
+The same, introduced by
+.Sq 0x .
+.It Sy x01x02x03
+Each byte prefixed by
+.Sq x .
+.El
+.Pp
+Upper and lower case digits are both accepted.
+The
+.Sq x
+prefix is all-or-nothing: whichever spelling the first byte uses is the
+spelling the rest of the string must use, so a mistyped separator is
+rejected rather than silently shifting the decoding.
+A leading
+.Sq 0x
+may introduce either form but is not itself a byte prefix, so
+.Sy 0x01x02
+is rejected.
+.Pp
+The string must hold an even number of hex digits.
+An empty string is not an error: nothing is written and 0 is returned.
+A caller that expects a fixed width must therefore compare the returned
+count against that width rather than only testing for \-1:
+.Bd -literal -offset indent
+union mdr_trace_id tid;
+
+if (hex2bin(tid.u8, sizeof(tid.u8), arg) != sizeof(tid.u8))
+	errx(1, "trace ID must be 16 bytes (32 hex digits)");
+.Ed
+.Pp
+On failure the bytes decoded before the error have already been stored,
+so the contents of
+.Fa dst
+should be treated as undefined unless the call succeeded.
 .Sh RETURN VALUES
 .Fn daemonize ,
 .Fn drop_privileges ,
@@ -422,24 +529,34 @@ errors that occur inside the executor child are logged through
 .Xr xlog 3
 and cause that child to exit with status 1.
 .Pp
-.Fn readall
+.Fn readall ,
+.Fn writeall ,
+.Fn preadall ,
 and
-.Fn writeall
+.Fn pwriteall
 return the number of bytes transferred on success, or \-1 on failure
 with
 .Va errno
 set.
 .Fn readall
+and
+.Fn preadall
 may return less than
 .Fa count
-if it encountered end-of-file before all bytes were read.
+if they encountered end-of-file before all bytes were read.
 .Pp
 .Fn spawnproc_close
 returns the status of the underlying
 .Xr close 2 .
 .Pp
 .Fn close_x
-returns no value.
+returns no value; a failed
+.Xr close 2
+is logged and execution continues.
+.Fn clock_gettime_x
+returns no value and does not return at all if the underlying
+.Xr clock_gettime 2
+fails.
 .Pp
 .Fn strarray_alloc
 and
@@ -449,6 +566,29 @@ return a pointer to the resulting array, or
 on allocation failure with
 .Va errno
 set.
+.Pp
+.Fn hex2bin
+returns the number of bytes written to
+.Fa dst ,
+which may be 0 for an empty string, or \-1 with
+.Va errno
+set to:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa dst
+or
+.Fa src
+is
+.Dv NULL ,
+or
+.Fa src
+is not an even-length run of hex digits in one of the accepted
+spellings.
+.It Bq Er EOVERFLOW
+The decoded result does not fit in
+.Fa dst_sz
+bytes.
+.El
 .Sh THREAD SAFETY
 None of these functions are reentrant against shared state of their
 own, but several touch process-global state in ways that constrain
@@ -474,16 +614,24 @@ The remaining helpers
 .Po
 .Fn readall ,
 .Fn writeall ,
+.Fn preadall ,
+.Fn pwriteall ,
 .Fn close_x ,
+.Fn clock_gettime_x ,
 .Fn strarray_alloc ,
-.Fn strarray_add
+.Fn strarray_add ,
+.Fn hex2bin
 .Pc
 operate only on their arguments and may be called from any thread.
 .Sh SEE ALSO
+.Xr clock_gettime 2 ,
 .Xr close 2 ,
 .Xr fork 2 ,
 .Xr pledge 2 ,
+.Xr pread 2 ,
+.Xr pwrite 2 ,
 .Xr unveil 2 ,
+.Xr abort 3 ,
 .Xr execv 3 ,
 .Xr xlog 3
 .Sh HISTORY
@@ -491,5 +639,9 @@ operate only on their arguments and may be called from any thread.
 first appeared in
 .Sy mdr
 0.8.0 .
+.Fn hex2bin
+appeared in
+.Sy mdr
+0.12.0 .
 .Sh AUTHORS
 .An Pascal Lalonde Aq Mt plalonde@overnet.ca
