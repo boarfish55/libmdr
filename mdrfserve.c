@@ -33,8 +33,14 @@ static void
 usage()
 {
 	printf(PROGRAM ": [-hi] "
-	    "[-B <rcvbuf>] [-k <key> -c <cert> -C <capath>] "
-	    "<src> <dst>\n");
+	    "[-B <rcvbuf>] [-r <registry>] "
+	    "[-k <key> -c <cert> -C <capath>] "
+	    "<src> <dst>\n"
+	    "\n"
+	    "  -r           spec file or directory to load instead of "
+	    "the default;\n"
+	    "               repeat to load several, in lexicographic "
+	    "order\n");
 }
 
 static void
@@ -325,12 +331,20 @@ main(int argc, char **argv)
 	char           host[NI_MAXHOST + NI_MAXSERV];
 	int            op_put;
 	uint16_t       port = 9792;
+	char         **specs;
+	int            nspecs = 0;
 
-	while ((opt = getopt(argc, argv, "hk:c:C:B:ip:oD:")) != -1) {
+	if ((specs = calloc(argc + 1, sizeof(char *))) == NULL)
+		err(1, "calloc");
+
+	while ((opt = getopt(argc, argv, "hk:c:C:B:ip:oD:r:")) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
 			exit(0);
+		case 'r':
+			specs[nspecs++] = optarg;
+			break;
 		case 'k':
 			key_path = optarg;
 			break;
@@ -366,8 +380,9 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	if (mdr_load_specs(NULL, NULL) == MDR_FAIL)
+	if (mdr_load_specs((nspecs > 0) ? specs : NULL, NULL) == MDR_FAIL)
 		errx(1, "failed to load the mdr spec registry");
+	free(specs);
 
 	if ((p = strchr(argv[optind], ':'))) {
 		op_put = 0;

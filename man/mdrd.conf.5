@@ -184,11 +184,23 @@ can be run from a build tree without touching
 .Pa /etc .
 If unset, the defaults are used.
 .Pp
-Setting this does not change what is unveiled for the back-end, which is
-always the default pair; a back-end that must read an overridden registry
-needs the paths listed in
+This setting covers the daemon only.
+A back-end reads the registry itself and has to be told where it is, which
+for the back-ends shipped here means an
+.Fl r
+argument in
+.Sy backend_argv .
+.Pp
+On
+.Ox ,
+each entry is unveiled read-only for the back-end, in addition to the
+entries of
+.Sy backend_unveils ,
+so an overridden registry does not have to be listed twice.
+This only applies when
 .Sy backend_unveils
-as well.
+is set; leaving it unset means the back-end is not unveiled at all, and
+that is left as it is.
 .It Sy dbg_delay_to_backend_seconds
 Debugging knob that sleeps the listener for the specified number of
 seconds before forwarding each client message, giving an operator time
@@ -230,6 +242,11 @@ so a back-end inherits this set and would otherwise be unable to read
 the specs it needs to decode any message.
 There is no need to list it in
 .Sy backend_unveils .
+The same is done for every entry of
+.Sy spec_paths ,
+if set.
+.Pp
+Leaving this unset means the back-end is not unveiled at all.
 .El
 .Sh FILES
 .Bl -tag -width Pa

@@ -1205,6 +1205,63 @@ send_counters()
 	return 0;
 }
 
+/*
+ * Generate the Unveil list for the backend.
+ *
+ * A backend almost always needs to read the same MDR specs we do, so an
+ * operator overriding spec_paths shouldn't have to repeat each entry by hand.
+ *
+ * If mdrd_conf.backend_unveils is set to NULL, it means the operator didn't
+ * want unveil() to be called at all so just return.
+ */
+static char **
+build_backend_unveils(void)
+{
+	char   **u, *p;
+	size_t   i, j, nspecs = 0, nperms = 0;
+
+	if (mdrd_conf.backend_unveils == NULL || mdrd_conf.spec_paths == NULL)
+		return mdrd_conf.backend_unveils;
+
+	while (mdrd_conf.spec_paths[nspecs] != NULL)
+		nspecs++;
+	while (mdrd_conf.backend_unveils[nperms] != NULL)
+		nperms++;
+
+	if ((u = calloc(nspecs + nperms + 1, sizeof(char *))) == NULL)
+		return NULL;
+
+	for (i = 0; i < nspecs; i++) {
+		if (asprintf(&p, "r=%s", mdrd_conf.spec_paths[i]) == -1)
+			goto fail;
+		u[i] = p;
+	}
+	for (j = 0; j < nperms; j++, i++) {
+		if ((u[i] = strdup(mdrd_conf.backend_unveils[j])) == NULL)
+			goto fail;
+	}
+
+	return u;
+fail:
+	for (i = 0; u[i] != NULL; i++)
+		free(u[i]);
+	free(u);
+	return NULL;
+}
+
+static void
+free_backend_unveils(char **u)
+{
+	size_t i;
+
+	if (u == NULL || u == mdrd_conf.backend_unveils)
+		return;
+
+	for (i = 0; u[i] != NULL; i++)
+		free(u[i]);
+	free(u);
+}
+
 static int
 spawn_backend(int idx)
 {
@@ -1414,6 +1471,7 @@ main(int argc, char **argv)
 	struct rlimit     zero_core = {0, 0};
 	FILE             *f;
 	X509_STORE       *store;
+	char            **unveils;
 
 	while ((opt = getopt(argc, argv, "c:hfd")) != -1) {
 		switch (opt) {
@@ -1530,9 +1588,19 @@ main(int argc, char **argv)
 		    NULL, 1);
 	}
 
+	if ((unveils = build_backend_unveils()) == NULL &&
+	    mdrd_conf.backend_unveils != NULL)
+		err(1, "build_backend_unveils");
+
 	if (spawnproc_init(&sproc, mdrd_conf.enable_coredumps,
-	    mdrd_conf.backend_promises, mdrd_conf.backend_unveils) == -1)
+	    mdrd_conf.backend_promises, unveils) == -1)
 		err(1, "spawnproc_init");
+
+	/*
+	 * spawnproc_init() forked before it read this, so the spawner has its
+	 * own copy and we're done with ours.
+	 */
+	free_backend_unveils(unveils);
 
 	if ((f = fopen(mdrd_conf.key_file, "r")) == NULL)
 		err(1, "fopen: %s", mdrd_conf.key_file);

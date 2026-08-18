@@ -18,6 +18,19 @@
 #include <mdr/mdr.h>
 #include <mdr/util.h>
 
+/*
+ * An operand may begin with '-' for negative values of i8, i16, f32, etc.
+ * BSD getopt() follows POSIX in that processing stops as soon as it runs into
+ * a non-option argument. GNU getopt however reorders argv so that all
+ * non-options are at the end, so we restore POSIX behavior with '+'.
+ * See getopt(3).
+ */
+#ifdef __OpenBSD__
+#define MDRC_OPTSTRING "hdit:k:c:C:n:D:B:r:S:A:T:"
+#else
+#define MDRC_OPTSTRING "+hdit:k:c:C:n:D:B:r:S:A:T:"
+#endif
+
 const char            *program = "mdrc";
 const struct mdr_spec *m_spec;
 
@@ -30,12 +43,7 @@ int rcvbuf = 0;
 static void
 usage()
 {
-	printf("%s: [-dhi] [-n <repeat>] [-t <tls target|->] "
-	    "[-B <rcvbuf>] [-D <delay>] "
-	    "[-r <registry>] "
-	    "[-k <key> -c <cert>] [-C <ca>] "
-	    "[-S <stream id>] [-A <accounting id>] [-T <trace id>] "
-	    "<label|domain:code:variant> [format] [args]\n"
+	printf("%s: [options] <label|domain:code:variant> [format] [args]\n"
 	    "\n"
 	    "  <label>      message label from the spec registry, "
 	    "e.g. mdr.error\n"
@@ -62,19 +70,25 @@ usage()
 	    program);
 }
 
-static unsigned long
-parse_dcv_part(const char *s, unsigned long max, const char *what)
+static uint64_t
+parse_u64(const char *s, uint64_t max, const char *what)
 {
-	unsigned long  l;
-	char          *end;
+	unsigned long long  ull;
+	char               *end;
+
+	/*
+	 * strtoull() accepts a leading minus sign and negates the result.
+	 */
+	if (*s == '-')
+		errx(1, "invalid %s: %s", what, s);
 
 	errno = 0;
-	l = strtoul(s, &end, 0);
+	ull = strtoull(s, &end, 0);
 	if (errno != 0 || end == s || *end != '\0')
 		errx(1, "invalid %s: %s", what, s);
-	if (l > max)
+	if (ull > max)
 		errx(1, "%s out of range: %s", what, s);
-	return l;
+	return ull;
 }
 
 static const struct mdr_spec *
@@ -94,15 +108,15 @@ lookup_spec(char *msgcode)
 
 	if ((p = strtok(msgcode, ":")) == NULL)
 		errx(1, "invalid message id");
-	domain = parse_dcv_part(p, UINT32_MAX, "domain");
+	domain = parse_u64(p, UINT32_MAX, "domain");
 
 	if ((p = strtok(NULL, ":")) == NULL)
 		errx(1, "invalid message id");
-	code = parse_dcv_part(p, UINT16_MAX, "code");
+	code = parse_u64(p, UINT16_MAX, "code");
 
 	if ((p = strtok(NULL, ":")) == NULL)
 		errx(1, "invalid message id");
-	variant = parse_dcv_part(p, UINT16_MAX, "variant");
+	variant = parse_u64(p, UINT16_MAX, "variant");
 
 	spec = mdr_get_spec(mdr_mkdcv(domain, code, variant));
 	if (spec == NULL)
@@ -603,7 +617,7 @@ main(int argc, char **argv)
 	if (specs == NULL)
 		err(1, "calloc");
 
-	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:r:S:A:T:")) != -1) {
+	while ((opt = getopt(argc, argv, MDRC_OPTSTRING)) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
@@ -640,11 +654,12 @@ main(int argc, char **argv)
 			break;
 		case 'S':
 			features |= MDR_FSTREAMID;
-			stream_id = strtoul(optarg, NULL, 0);
+			stream_id = parse_u64(optarg, UINT64_MAX, "stream ID");
 			break;
 		case 'A':
 			features |= MDR_FACCTID;
-			acct_id = strtoul(optarg, NULL, 0);
+			acct_id = parse_u64(optarg, UINT64_MAX,
+			    "accounting ID");
 			break;
 		case 'T':
 			features |= MDR_FTRACEID;

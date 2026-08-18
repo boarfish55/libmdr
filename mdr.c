@@ -3279,7 +3279,13 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 	const char *spec_name;
 	int         len, r;
 
-	if (paths == NULL)
+	if (paths == NULL || paths[0] == NULL)
+		/*
+		 * fts_open() accepts char pointer array whith NULL as its
+		 * first pointer, but fts_read() cannot handle this. A caller
+		 * that means "the defaults" passes NULL, so an array is a
+		 * mistake worth handling.
+		 */
 		paths = default_spec_paths;
 
 	f = fts_open(paths, FTS_LOGICAL|FTS_NOCHDIR|FTS_NOSTAT, &reg_tree_cmp);

@@ -24,6 +24,10 @@ fi
 
 MDRFSERVE=$(realpath mdrfserve)
 
+# Run against the registry in the build tree rather than whatever happens
+# to be installed in /etc.
+MDR_SPEC=$(realpath mdr.spec)
+
 uid=`whoami`
 
 fail()
@@ -105,6 +109,8 @@ dbg_delay_to_backend_seconds = $DBG_DELAY
 
 allowed_mdr_domains = [ 0x00000002 ]
 
+spec_paths = [ "$MDR_SPEC" ]
+
 EOF
 
 if [ -x /usr/bin/valgrind -a "$USE_VALGRIND" = "yes" ]; then
@@ -118,6 +124,8 @@ backend_argv = [
 	"--show-leak-kinds=definite,possible,indirect"
 	"-s"
 	"$(realpath mdrd_backend_fileserve)"
+	"-r"
+	"$MDR_SPEC"
 	"$basedir/ca/root.pem"
 	"$basedir/ca/root.crl"
 ]
@@ -126,6 +134,8 @@ else
 	cat << EOF >> $server_basedir/mdrd.conf
 backend_argv = [
 	"$(realpath mdrd_backend_fileserve)"
+	"-r"
+	"$MDR_SPEC"
 	"$basedir/ca/root.pem"
 	"$basedir/ca/root.crl"
 ]
@@ -153,10 +163,10 @@ done
 echo "* mdrd running with pid `cat $server_basedir/mdrd.pid`"
 
 cd $client_basedir
-$MDRFSERVE -D 50 -k key.pem -c cert.pem -C ../ca/root.pem \
+$MDRFSERVE -D 50 -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
 	localhost:zeroes zeroes
 
 dd if=/dev/zero of=zeroes2 bs=1k count=10000
-$MDRFSERVE -k key.pem -c cert.pem -C ../ca/root.pem \
+$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
 	zeroes2 localhost:zeroes2
 

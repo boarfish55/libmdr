@@ -34,7 +34,8 @@ X509_STORE          *store;
 static void
 usage()
 {
-	fprintf(stderr, "Usage: mdrd_backend_echo <CA file> <CRL file>\n");
+	fprintf(stderr, "Usage: mdrd_backend_echo [-r <registry>] "
+	    "<CA file> <CRL file>\n");
 	exit(1);
 }
 
@@ -98,7 +99,8 @@ process_messages()
 			}
 
 			/* Any other error */
-			err(1, "mdrd_recv");
+			xlog_strerror(LOG_ERR, errno, "mdrd_recv");
+			exit(1);
 		}
 
 		if (r == 0) {
@@ -170,13 +172,36 @@ process_messages()
 	xlog(LOG_NOTICE, NULL, "ending recv loop, purging %d sessions", r);
 }
 
+static void
+errfn(const char *s)
+{
+	xlog(LOG_ERR, NULL, "failed to load the mdr spec registry: %s", s);
+}
+
 int
 main(int argc, char **argv)
 {
 	struct sigaction  act;
 	X509_LOOKUP      *lookup;
+	int               c, nspecs = 0;
+	char            **specs;
 
-	if (argc < 3)
+	if ((specs = calloc(argc + 1, sizeof(char *))) == NULL)
+		err(1, "calloc");
+
+	while ((c = getopt(argc, argv, "r:")) != -1) {
+		switch (c) {
+		case 'r':
+			specs[nspecs++] = optarg;
+			break;
+		default:
+			usage();
+		}
+	}
+	argc -= optind;
+	argv += optind;
+
+	if (argc < 2)
 		usage();
 
 	/*
@@ -192,8 +217,9 @@ main(int argc, char **argv)
 
 	xlog_init2("mdrd_backend_echo", LOG_USER, NULL, NULL, 1);
 
-	if (mdr_load_specs(NULL, NULL) == MDR_FAIL)
-		errx(1, "failed to load the mdr spec registry");
+	if (mdr_load_specs((nspecs > 0) ? specs : NULL, errfn) == MDR_FAIL)
+		exit(1);
+	free(specs);
 
 	if ((ctx = X509_STORE_CTX_new()) == NULL) {
 		xlog(LOG_ERR, NULL, "X509_STORE_CTX_init: %s",
@@ -214,14 +240,14 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	if (!X509_load_cert_file(lookup, argv[1],
+	if (!X509_load_cert_file(lookup, argv[0],
 	    X509_FILETYPE_PEM)) {
 		xlog(LOG_ERR, NULL, "X509_load_cert_file: %s",
 		    ERR_error_string(ERR_get_error(), NULL));
 		exit(1);
 	}
 
-	if (!X509_load_crl_file(lookup, argv[2], X509_FILETYPE_PEM)) {
+	if (!X509_load_crl_file(lookup, argv[1], X509_FILETYPE_PEM)) {
 		xlog(LOG_ERR, NULL, "X509_load_crl_file: %s",
 		    ERR_error_string(ERR_get_error(), NULL));
 		exit(1);

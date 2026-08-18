@@ -109,10 +109,9 @@ allowed_mdr_domains = [ 0x00000000 ]
 # /etc/mdr.spec.d. Meant for running out of a build tree; leave it unset in
 # production. Note that the back-end is still only unveiled the default
 # paths, so add these to backend_unveils too if it needs them.
-#spec_paths = [
-#	"/srv/prog/mdr/mdr.spec"
-#	"/srv/prog/mdr/mdr.spec.d"
-#]
+spec_paths = [
+	"/srv/prog/mdr/mdr.spec"
+]
 
 backend_argv = [
 	"/srv/prog/mdr/mdrd_backend_echo"

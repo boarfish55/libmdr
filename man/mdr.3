@@ -787,6 +787,11 @@ the default set is used:
 .Pa /etc/mdr.spec
 followed by
 .Pa /etc/mdr.spec.d .
+An array whose first element is
+.Dv NULL
+is an error
+.Pq Er EINVAL ,
+not a request for the defaults.
 .Pp
 On success the built-in message pointers
 .Pq Fn mdr_msg_ping , Fn mdr_msg_error , No and the rest
