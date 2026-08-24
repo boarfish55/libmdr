@@ -58,8 +58,11 @@ struct timespec       next_counter_update = { 0, 0 };
 struct timespec       next_client_msg_dispatch = { 0, 0 };
 struct timespec       next_crl_check = { 0, 0 };
 struct timespec       next_cert_check = { 0, 0 };
-uint64_t              restarts;
 int                   counters_out;
+
+uint64_t              restarts = 0;
+int64_t               restart_budget = 0;
+struct timespec       next_restart_budget_refill = { 0, 0 };
 
 int  foreground = 0;
 int  debug = 0;
@@ -1322,6 +1325,15 @@ parent_loop()
 	struct pollfd            pfd[mdrd_conf.prefork + 1];
 	int                      pfd_sz;
 	struct listener_counters chld_counters;
+	struct timespec          now;
+
+	clock_gettime_x(CLOCK_MONOTONIC, &now);
+	if (timespeccmp(&now, &next_restart_budget_refill, >=)) {
+		memcpy(&next_restart_budget_refill, &now, sizeof(now));
+		next_restart_budget_refill.tv_sec += 1;
+		if (restart_budget < mdrd_conf.prefork * 5)
+			restart_budget++;
+	}
 
 	/*
 	 * If a shutdown is triggered, close our listen sockets
@@ -1411,16 +1423,17 @@ parent_loop()
 			xlog_strerror(LOG_ERR, errno, "read");
 			continue;
 		} else if (r == 0) {
+			/*
+			 * This could bring n_children to zero if we
+			 * don't restart soon enough because of the
+			 * parent_loop() caller's condition. I think
+			 * this is fine. If we restart that much anyway,
+			 * it may be time to die.
+			 */
 			n_children--;
 			close(counter_pipes[pidx].fd);
 			counter_pipes[pidx].pid = -1;
 			counter_pipes[pidx].fd = -1;
-			if (!shutdown_triggered) {
-				if (spawn_backend(pidx) != -1) {
-					restarts++;
-					n_children++;
-				}
-			}
 			continue;
 		}
 
@@ -1459,6 +1472,18 @@ parent_loop()
 		    chld_counters.messages_out;
 	}
 
+	for (pidx = 0; pidx < mdrd_conf.prefork &&
+	    !shutdown_triggered && restart_budget > 0; pidx++) {
+		if (counter_pipes[pidx].pid != -1)
+			continue;
+
+		restart_budget--;
+		if (spawn_backend(pidx) != -1) {
+			restarts++;
+			n_children++;
+		}
+	}
+
 	return 1;
 }
 
@@ -1472,6 +1497,7 @@ main(int argc, char **argv)
 	FILE             *f;
 	X509_STORE       *store;
 	char            **unveils;
+	int               status = 0;
 
 	while ((opt = getopt(argc, argv, "c:hfd")) != -1) {
 		switch (opt) {
@@ -1674,6 +1700,7 @@ main(int argc, char **argv)
 	}
 
 	SSL_CTX_set_security_level(ssl_ctx, 3);
+	SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION);
 	SSL_CTX_set_cert_store(ssl_ctx, store);
 	SSL_CTX_set_options(ssl_ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
 	if (mdrd_conf.require_client_cert)
@@ -1749,12 +1776,19 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	restart_budget = mdrd_conf.prefork * 5;
+	clock_gettime_x(CLOCK_MONOTONIC, &next_restart_budget_refill);
+	next_restart_budget_refill.tv_sec += 5;
 	while (n_children > 0 && parent_loop())
 		/* Nothing else */;
 
-	xlog(LOG_NOTICE, NULL, "all children exited");
+	if (restart_budget <= 0 && !shutdown_triggered) {
+		status = 1;
+		xlog(LOG_CRIT, NULL, "backend keeps dying; exiting");
+	} else
+		xlog(LOG_NOTICE, NULL, "all children exited");
 	if (!foreground)
 		unlink(mdrd_conf.pid_file);
 	cleanup();
-	return 0;
+	return status;
 }

@@ -131,15 +131,14 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 	int               finish = 0;
 	const char       *p, *prev;
 	char             *end;
-	char              bytes[1024];
-	const char       *bytes_p;
+	uint8_t           bytes[1024];
 	const char      **a;
-	char              b;
 	uint64_t          bits;
 	uint64_t          u64;
 	int64_t           i64;
 	float             f32;
 	double            f64;
+	uint64_t          sz;
 	int               i;
 	struct pmdr_vec   pv[count];
 	int               pvi = 0;
@@ -179,71 +178,25 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 		spbuf[p - prev] = '\0';
 
 		if (strcmp(spbuf, "m") == 0) {
-			for (i = 0, bytes_p = *a;
-			    *bytes_p != '\0' && i < sizeof(bytes); i++) {
-				if (*bytes_p++ != 'x')
-					errx(1, "invalid value");
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] = (b - '0') << 4;
-				else
-					bytes[i] = (b - 'a' + 10) << 4;
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] |= (b - '0');
-				else
-					bytes[i] |= (b - 'a' + 10);
-			}
-			if ((subm_bytes[pvi] = malloc(i)) == NULL)
+			if ((sz = hex2bin(bytes, sizeof(bytes), *a)) == -1)
+				errx(1, "hex2bin");
+			if ((subm_bytes[pvi] = malloc(sz)) == NULL)
 				err(1, "malloc");
-			memcpy(subm_bytes[pvi], bytes, i);
-			if (pmdr_init(&subm[pvi], subm_bytes[pvi], i, MDR_FNONE)
-			    == MDR_FAIL)
+			memcpy(subm_bytes[pvi], bytes, sz);
+			if (pmdr_init(&subm[pvi], subm_bytes[pvi],
+			    sz, MDR_FNONE) == MDR_FAIL)
 				err(1, "umdr_init");
 			pv[pvi].type = MDR_M;
 			pv[pvi].v.pmdr = &subm[pvi];
 		} else if (strcmp(spbuf, "b") == 0) {
-			for (i = 0, bytes_p = *a;
-			    *bytes_p != '\0' && i < sizeof(bytes); i++) {
-				if (*bytes_p++ != 'x')
-					errx(1, "invalid value");
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] = (b - '0') << 4;
-				else
-					bytes[i] = (b - 'a' + 10) << 4;
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] |= (b - '0');
-				else
-					bytes[i] |= (b - 'a' + 10);
-			}
-			if ((subm_bytes[pvi] = malloc(i)) == NULL)
+			if ((sz = hex2bin(bytes, sizeof(bytes), *a)) == -1)
+				errx(1, "hex2bin");
+			if ((subm_bytes[pvi] = malloc(sz)) == NULL)
 				err(1, "malloc");
-			memcpy(subm_bytes[pvi], bytes, i);
+			memcpy(subm_bytes[pvi], bytes, sz);
 			pv[pvi].type = MDR_B;
 			pv[pvi].v.b.bytes = subm_bytes[pvi];
-			pv[pvi].v.b.sz = i;
+			pv[pvi].v.b.sz = sz;
 		} else if (strcmp(spbuf, "s") == 0) {
 			pv[pvi].type = MDR_S;
 			pv[pvi].v.s = *a;

@@ -60,6 +60,16 @@ Path to the PEM-encoded trust anchor used to verify client certificates.
 Path to the PEM-encoded server certificate (chain).
 .It Sy key_file
 Path to the PEM-encoded private key.
+.Pp
+The daemon runs at OpenSSL security level 3, which prohibits RSA, DSA and
+DH keys under 3072 bits and ECC keys under 256 bits, and requires
+TLS 1.2 or later.
+A certificate below those thresholds is rejected during verification, and
+.Nm mdrd
+refuses to start if
+.Sy cert_file
+itself uses one.
+Notably, this rules out RSA-2048.
 .It Sy crl_file
 Optional path to a single CRL in PEM format.
 .It Sy crl_path
@@ -161,9 +171,11 @@ On
 the pipe between mdrd and the back-end is 16 KiB, so payloads above
 that size will require a blocking write to the back-end pipe.
 .It Sy max_cert_size
-Upper bound, in bytes, on a single client leaf certificate.
-4 KiB is comfortable for classical certs; raise to 8 or 16 KiB for
-post-quantum certificates (ML-DSA-65 and above).
+Upper bound, in bytes, on the DER encoding of a single client leaf
+certificate, that being the form forwarded to the back-end.
+4 KiB leaves room to spare for any classical cert, but sits at the edge of
+an ML-DSA-44 leaf and is too small above that; raise to 8 or 16 KiB for
+post-quantum certificates.
 .It Sy allowed_mdr_domains
 Optional list of 32-bit mdr
 .Sy domain

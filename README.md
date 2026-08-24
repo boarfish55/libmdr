@@ -37,15 +37,6 @@ Dependencies / license (not including backends):
 
 On OpenBSD, it only uses what's in the base system (LibreSSL).
 
-KNOWN ISSUES
-============
-* In mdrd:
-    - There are possible deadlock situations if the backend does not
-      properly drain STDIN and other error conditions occur.
-    - We currently don't deal well with "backpressure" coming from the
-      backends to clients, e.g. a high-volume download with a slow
-      client.
-
 TODO
 ====
 * Documentation, lots of it

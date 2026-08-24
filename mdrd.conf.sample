@@ -89,18 +89,29 @@ max_payload_size = 16384
 
 # Put an upper bound to avoid clients sending absurd certs. Only the
 # peer's leaf cert is forwarded to the backend, not the chain, so this
-# only needs to fit a single cert.
+# only needs to fit a single cert. The limit applies to the DER encoding,
+# which is the form mdrd passes along.
 #
-# Approximate leaf cert sizes:
-#   RSA-2048                            ~1.2 KiB
-#   ECDSA-P256 / P384                   ~0.7 - 0.8 KiB
-#   ML-DSA-44  (NIST level 2)           ~2.5 - 3 KiB
-#   ML-DSA-65  (level 3)                ~4 - 5 KiB
-#   ML-DSA-87  (level 5)                ~7 - 8 KiB
-#   hybrid ECDSA-P384 + ML-DSA-65       ~6 KiB
+# Approximate leaf cert sizes, DER, measured on a self-signed cert with a
+# short subject; a CA-issued leaf carrying an issuer DN and the usual
+# extensions runs a few hundred bytes larger:
+#   ECDSA-P256                          ~470 B
+#   ECDSA-P384                          ~530 B
+#   RSA-3072                            ~1.1 KiB
+#   RSA-4096                            ~1.4 KiB
+#   ML-DSA-44  (NIST level 2)           ~4 KiB
+#   ML-DSA-65  (level 3)                ~5.5 KiB
+#   ML-DSA-87  (level 5)                ~7.4 KiB
 #
-# 4 KiB is comfortable for classical certs but will reject most ML-DSA
-# leaves; bump to 8192 or 16384 for post-quantum deployments.
+# RSA-2048 is missing from that list on purpose. mdrd sets OpenSSL security
+# level 3, which prohibits RSA, DSA and DH keys under 3072 bits and ECC keys
+# under 256 bits: such a cert is rejected during verification, and mdrd
+# refuses to start outright if cert_file itself uses one, with "ee key too
+# small". Use EC, or RSA of at least 3072 bits.
+#
+# 4 KiB leaves room to spare for any classical cert, but sits right at the
+# edge for ML-DSA-44 and is too small for the larger parameter sets; use
+# 8192 or 16384 for post-quantum deployments.
 max_cert_size = 4096
 
 allowed_mdr_domains = [ 0x00000000 ]

@@ -42,6 +42,7 @@ struct client {
 	size_t              msgq_bytes;
 	int                 send_cert;
 	int                 backed_off;
+	int                 bad_domain_logged;
 };
 
 static struct {
@@ -548,6 +549,7 @@ client_msg_in_cb(struct tlsev *t, const char *buf, size_t n, void **data)
 		c->msgq_bytes = 0;
 		c->send_cert = 1;
 		c->backed_off = 0;
+		c->bad_domain_logged = 0;
 	}
 
 	if (client_add_bytes(c, buf, n, xerrz(&e)) == -1) {
@@ -717,8 +719,11 @@ client_dispatch_msg(void)
 			    "%s: error_reply", __func__);
 		}
 		listener_counters.messages_in_rejected++;
-		xlog(LOG_ERR, NULL,
-		    "%s: domain not allowed", __func__);
+		if (!c->bad_domain_logged) {
+			c->bad_domain_logged = 1;
+			xlog(LOG_ERR, NULL,
+			    "%s: domain not allowed", __func__);
+		}
 		client_dequeue_msg(c, msg);
 		return 1;
 	}
