@@ -13,7 +13,7 @@
 int  mdr_reg_load_def(const char *, void(*)(const char *));
 void mdr_reg_load_finish(void);
 
-const struct mdr_spec *mdr_register_spec_internal(struct mdr_def_long *);
+const struct mdr_spec *mdr_register_spec_internal(struct mdr_def *);
 #pragma GCC visibility pop
 
 #endif

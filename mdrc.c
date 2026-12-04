@@ -459,9 +459,10 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 			if (buf == NULL)
 				err(1, "realloc");
 		}
-		printf("\nReceived:\n");
+		printf("Received:\n");
 		umdr_print(stdout, &reply);
 		free(buf);
+		printf("\n");
 	}
 	pmdr_free(m);
 	BIO_free_all(b);

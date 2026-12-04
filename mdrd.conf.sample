@@ -60,7 +60,8 @@ max_conn_per_ip = 25
 # sending backoff messages. For synchronous clients that expect one
 # reply per requests this probably doesn't need to be much above the maximum
 # message size, but it should be at least that much.
-max_queued_bytes = 131072
+max_recv_queue_size = 131072
+max_send_queue_size = 131072
 
 # When receiving an incomplete TLS record, the SO_RCVLOWAT socket option
 # will be used on the socket to ensure all remaining bytes are buffered
@@ -85,7 +86,8 @@ socket_timeout_max = 300
 # OpenBSD is 16KiB so going above this will require a blocking write.
 # Keep in mind that mdrd will also pass the client's cert along with the
 # message so the backend can receive message over this size.
-max_payload_size = 16384
+max_client_msg_size = 16384
+max_backend_msg_size = 16384
 
 # Put an upper bound to avoid clients sending absurd certs. Only the
 # peer's leaf cert is forwarded to the backend, not the chain, so this
@@ -126,6 +128,8 @@ spec_paths = [
 
 backend_argv = [
 	"/srv/prog/mdr/mdrd_backend_echo"
+	"-r"
+	"/srv/prog/mdr/mdr.spec"
 	"/srv/prog/mdr/ca/root.pem"
 	"/srv/prog/mdr/ca/root.crl"
 ]

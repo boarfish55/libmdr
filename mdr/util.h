@@ -38,7 +38,11 @@ void   clock_gettime_x(clockid_t, struct timespec *);
 char **strarray_alloc(size_t, size_t);
 char **strarray_add(char **, const char *);
 
-ssize_t hex2bin(uint8_t *, size_t, const char *);
+ssize_t  hex2bin(uint8_t *, size_t, const char *);
+uint64_t be64buftoh(const void *);
+uint32_t be32buftoh(const void *);
+void     htobe64buf(void *, uint64_t);
+void     htobe32buf(void *, uint32_t);
 
 __END_DECLS
 

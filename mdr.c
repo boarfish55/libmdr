@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <mdr/mdr.h>
+#include <mdr/util.h>
 #include "mdr_reg.h"
 
 union mdr_num_v {
@@ -35,24 +36,24 @@ union mdr_num_v {
 	double   f64;
 };
 
-const struct mdr_spec *mdr_msg_null;
-const struct mdr_spec *mdr_msg_ping;
-const struct mdr_spec *mdr_msg_pong;
-const struct mdr_spec *mdr_msg_ok;
-const struct mdr_spec *mdr_msg_error;
+const struct mdr_spec *mdr_msg_null = NULL;
+const struct mdr_spec *mdr_msg_ping = NULL;
+const struct mdr_spec *mdr_msg_pong = NULL;
+const struct mdr_spec *mdr_msg_ok = NULL;
+const struct mdr_spec *mdr_msg_error = NULL;
 
-const struct mdr_spec *mdr_msg_mdrd_bein;
-const struct mdr_spec *mdr_msg_mdrd_beout;
-const struct mdr_spec *mdr_msg_mdrd_beout_empty;
-const struct mdr_spec *mdr_msg_mdrd_beclose;
-const struct mdr_spec *mdr_msg_mdrd_besesserr;
-const struct mdr_spec *mdr_msg_mdrd_bebackoff;
-const struct mdr_spec *mdr_msg_mdrd_beresume;
+const struct mdr_spec *mdr_msg_mdrd_bein = NULL;
+const struct mdr_spec *mdr_msg_mdrd_beout = NULL;
+const struct mdr_spec *mdr_msg_mdrd_beout_empty = NULL;
+const struct mdr_spec *mdr_msg_mdrd_beclose = NULL;
+const struct mdr_spec *mdr_msg_mdrd_besesserr = NULL;
+const struct mdr_spec *mdr_msg_mdrd_bebackoff = NULL;
+const struct mdr_spec *mdr_msg_mdrd_beresume = NULL;
 
-const struct mdr_spec *mdr_msg_fileserve_get;
-const struct mdr_spec *mdr_msg_fileserve_get_ok;
-const struct mdr_spec *mdr_msg_fileserve_put;
-const struct mdr_spec *mdr_msg_fileserve_bytes;
+const struct mdr_spec *mdr_msg_fileserve_get = NULL;
+const struct mdr_spec *mdr_msg_fileserve_get_ok = NULL;
+const struct mdr_spec *mdr_msg_fileserve_put = NULL;
+const struct mdr_spec *mdr_msg_fileserve_bytes = NULL;
 
 static int
 speccmp(struct mdr_spec *s1, struct mdr_spec *s2)
@@ -155,36 +156,6 @@ RB_GENERATE(mdr_specs_by_label, mdr_spec, lentry, speclabelcmp);
 
 
 static uint64_t
-be64buftoh(const void *p)
-{
-	uint64_t v;
-	memcpy(&v, p, sizeof(uint64_t));
-	return be64toh(v);
-}
-
-static uint32_t
-be32buftoh(const void *p)
-{
-	uint32_t v;
-	memcpy(&v, p, sizeof(uint32_t));
-	return be32toh(v);
-}
-
-static void
-htobe64buf(void *p, uint64_t v)
-{
-	v = htobe64(v);
-	memcpy(p, &v, sizeof(uint64_t));
-}
-
-static void
-htobe32buf(void *p, uint32_t v)
-{
-	v = htobe32(v);
-	memcpy(p, &v, sizeof(uint32_t));
-}
-
-static uint64_t
 mdr_size(const struct mdr *m)
 {
 	return be64buftoh(m->size);
@@ -233,10 +204,6 @@ mdr_can_fit(struct mdr *m, size_t n)
 		    ((uint8_t *)m->features - (uint8_t *)m->buf));
 		m->dcv = (uint64_t *)(tmp +
 		    ((uint8_t *)m->dcv - (uint8_t *)m->buf));
-
-		if (mdr_features(m) & MDR_FTAILBYTES)
-			m->tail_bytes = (uint64_t *)(tmp +
-			    ((uint8_t *)m->tail_bytes - (uint8_t *)m->buf));
 
 		if (mdr_features(m) & MDR_FSTREAMID)
 			m->stream_id = (uint64_t *)(tmp +
@@ -583,6 +550,11 @@ mdr_check_next_type(struct mdr *m, uint8_t type)
 		return 0;
 	}
 
+	if (m->fld_open) {
+		errno = EBUSY;
+		return 0;
+	}
+
 	if (m->spec_fld_idx >= m->spec->field_count) {
 		errno = ERANGE;
 		return 0;
@@ -721,8 +693,43 @@ umdr_vec_asm(struct umdr_vec_ah *h, uint8_t type, void *dst, int32_t maxlen)
 }
 
 static ptrdiff_t
-mdr_pack_num(struct mdr *m, uint8_t type, union mdr_num_v nv, size_t sz)
+mdr_pack_num(struct mdr *m, uint8_t type, union mdr_num_v nv)
 {
+	size_t sz;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	switch (type) {
+	case MDR_I8:
+	case MDR_U8:
+		sz = sizeof(uint8_t);
+		break;
+	case MDR_I16:
+	case MDR_U16:
+		sz = sizeof(uint16_t);
+		break;
+	case MDR_I32:
+	case MDR_U32:
+		sz = sizeof(uint32_t);
+		break;
+	case MDR_I64:
+	case MDR_U64:
+		sz = sizeof(uint64_t);
+		break;
+	case MDR_F32:
+		sz = sizeof(float);
+		break;
+	case MDR_F64:
+		sz = sizeof(double);
+		break;
+	default:
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
 	if (!mdr_can_fit(m, sz))
 		return MDR_FAIL;
 
@@ -730,6 +737,258 @@ mdr_pack_num(struct mdr *m, uint8_t type, union mdr_num_v nv, size_t sz)
 		return MDR_FAIL;
 
 	return mdr_pack_num_nochk(m, type, nv);
+}
+
+ptrdiff_t
+pmdr_pack_str(struct pmdr *m, const char *bytes)
+{
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	if (!mdr_check_next_type(&m->m, MDR_S))
+		return MDR_FAIL;
+	return mdr_pack_str_nochk(&m->m, bytes);
+}
+
+ptrdiff_t
+pmdr_pack_mdr_begin(struct pmdr *m, void **dst, uint64_t req_sz)
+{
+	if (m == NULL || dst == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_M))
+		return MDR_FAIL;
+
+	if (req_sz < mdr_hdr_size(MDR_FNONE)) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	/*
+	 * dst will become invalid if we grow our buffer.
+	 * We cannot support a dst pointer with a dynamic buffer.
+	 */
+	if (m->m.dyn) {
+		errno = ENOTSUP;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_can_fit(&m->m, req_sz))
+		return MDR_FAIL;
+
+	m->m.mdr_req_sz = req_sz;
+	m->m.fld_open = MDR_M;
+
+	*dst = m->m.pos;
+
+	return pmdr_tell(m);
+}
+
+ptrdiff_t
+pmdr_pack_mdr_finish(struct pmdr *m)
+{
+	uint64_t m_sz;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (m->m.fld_open != MDR_M) {
+		errno = EBUSY;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_can_fit(&m->m, sizeof(uint64_t)))
+		return MDR_FAIL;
+
+	m_sz = be64buftoh(m->m.pos);
+	if (m_sz < mdr_hdr_size(MDR_FNONE)) {
+		errno = EBADMSG;
+		return MDR_FAIL;
+	}
+	if (m_sz > m->m.mdr_req_sz) {
+		errno = EOVERFLOW;
+		return MDR_FAIL;
+	}
+	m->m.pos += m_sz;
+	m->m.mdr_req_sz = 0;
+	m->m.fld_open = 0;
+
+	return mdr_update_size(&m->m);
+}
+
+ptrdiff_t
+pmdr_pack_u8(struct pmdr *m, uint8_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_U8))
+		return MDR_FAIL;
+
+	nv.u8 = v;
+	return mdr_pack_num(&m->m, MDR_U8, nv);
+}
+
+ptrdiff_t
+pmdr_pack_i8(struct pmdr *m, int8_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_I8))
+		return MDR_FAIL;
+
+	nv.i8 = v;
+	return mdr_pack_num(&m->m, MDR_I8, nv);
+}
+
+ptrdiff_t
+pmdr_pack_u16(struct pmdr *m, uint16_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_U16))
+		return MDR_FAIL;
+
+	nv.u16 = v;
+	return mdr_pack_num(&m->m, MDR_U16, nv);
+}
+
+ptrdiff_t
+pmdr_pack_i16(struct pmdr *m, int16_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_I16))
+		return MDR_FAIL;
+
+	nv.i16 = v;
+	return mdr_pack_num(&m->m, MDR_I16, nv);
+}
+
+ptrdiff_t
+pmdr_pack_u32(struct pmdr *m, uint32_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_U32))
+		return MDR_FAIL;
+
+	nv.u32 = v;
+	return mdr_pack_num(&m->m, MDR_U32, nv);
+}
+
+ptrdiff_t
+pmdr_pack_i32(struct pmdr *m, int32_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_I32))
+		return MDR_FAIL;
+
+	nv.i32 = v;
+	return mdr_pack_num(&m->m, MDR_I32, nv);
+}
+
+ptrdiff_t
+pmdr_pack_u64(struct pmdr *m, uint64_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_U64))
+		return MDR_FAIL;
+
+	nv.u64 = v;
+	return mdr_pack_num(&m->m, MDR_U64, nv);
+}
+
+ptrdiff_t
+pmdr_pack_i64(struct pmdr *m, int64_t v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_I64))
+		return MDR_FAIL;
+
+	nv.i64 = v;
+	return mdr_pack_num(&m->m, MDR_I64, nv);
+}
+
+ptrdiff_t
+pmdr_pack_f32(struct pmdr *m, float v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_F32))
+		return MDR_FAIL;
+
+	nv.f32 = v;
+	return mdr_pack_num(&m->m, MDR_F32, nv);
+}
+
+ptrdiff_t
+pmdr_pack_f64(struct pmdr *m, double v)
+{
+	union mdr_num_v nv;
+
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_check_next_type(&m->m, MDR_F64))
+		return MDR_FAIL;
+
+	nv.f64 = v;
+	return mdr_pack_num(&m->m, MDR_F64, nv);
 }
 
 static ptrdiff_t
@@ -868,9 +1127,18 @@ mdr_dcv(const struct mdr *m)
 }
 
 static ptrdiff_t
-mdr_pack_rsvb(struct mdr *m, void **dst, uint64_t bytes_sz)
+mdr_pack_rsvb_begin(struct mdr *m, void **dst, uint64_t req_sz)
 {
-	if (bytes_sz & 0x8000000000000000) {
+	/*
+	 * dst will become invalid if we grow our buffer.
+	 * We cannot support a dst pointer with a dynamic buffer.
+	 */
+	if (m->dyn) {
+		errno = ENOTSUP;
+		return MDR_FAIL;
+	}
+
+	if (dst == NULL || req_sz & 0x8000000000000000) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
@@ -878,8 +1146,8 @@ mdr_pack_rsvb(struct mdr *m, void **dst, uint64_t bytes_sz)
 	if (!mdr_check_next_type(m, MDR_B))
 		return MDR_FAIL;
 
-	if (!mdr_can_fit(m, bytes_sz +
-	    ((bytes_sz <= 0x7f) ? sizeof(uint8_t) : sizeof(uint64_t))))
+	if (!mdr_can_fit(m, req_sz +
+	    ((req_sz <= 0x7f) ? sizeof(uint8_t) : sizeof(uint64_t))))
 		return MDR_FAIL;
 
 	/*
@@ -887,16 +1155,53 @@ mdr_pack_rsvb(struct mdr *m, void **dst, uint64_t bytes_sz)
 	 * bit is zero. Otherwise use the full 8 bytes. This should prevent
 	 * wasting 7 bytes for large numbers of small strings.
 	 */
-	if (bytes_sz <= 0x7f) {
-		*(uint8_t *)m->pos = (uint8_t)bytes_sz;
+	if (req_sz <= 0x7f) {
+		*dst = m->pos + sizeof(uint8_t);
+		*(uint8_t *)m->pos = 0;
+	} else {
+		*dst = m->pos + sizeof(uint64_t);
+		bzero(m->pos, sizeof(uint64_t));
+	}
+
+	m->fld_open = MDR_RSVB;
+	m->rsvb_req_sz = req_sz;
+
+	return mdr_tell(m);
+}
+
+static ptrdiff_t
+mdr_pack_rsvb_finish(struct mdr *m, uint64_t actual_sz)
+{
+	/*
+	 * Make sure we're not calling this function anywhere else but
+	 * right after an mdr_pack_rsvb_begin().
+	 */
+	if (m->fld_open != MDR_RSVB) {
+		errno = EBUSY;
+		return MDR_FAIL;
+	}
+
+	if (actual_sz > m->rsvb_req_sz) {
+		errno = EOVERFLOW;
+		return MDR_FAIL;
+	}
+
+	/*
+	 * Only store the byte string length as a single byte if the leading
+	 * bit is zero. Otherwise use the full 8 bytes. This should prevent
+	 * wasting 7 bytes for large numbers of small strings.
+	 */
+	if (m->rsvb_req_sz <= 0x7f) {
+		*(uint8_t *)m->pos = (uint8_t)actual_sz;
 		m->pos += sizeof(uint8_t);
 	} else {
-		htobe64buf(m->pos, bytes_sz | 0x8000000000000000);
+		htobe64buf(m->pos, actual_sz | 0x8000000000000000);
 		m->pos += sizeof(uint64_t);
 	}
 
-	*dst = m->pos;
-	m->pos += bytes_sz;
+	m->pos += actual_sz;
+	m->rsvb_req_sz = 0;
+	m->fld_open = 0;
 
 	return mdr_update_size(m);
 }
@@ -1049,14 +1354,16 @@ mdr_pack_array(struct mdr *m, uint8_t type, int32_t n, void *a)
 	return mdr_update_size(m);
 }
 
-static uint64_t
-mdr_tail_bytes(const struct mdr *m, void **dst)
+ptrdiff_t
+pmdr_pack_array(struct pmdr *m, uint8_t type, int32_t n, void *a)
 {
-	if (!(mdr_features(m) & MDR_FTAILBYTES))
-		return 0;
-	if (dst != NULL)
-		*dst = (uint8_t *)m->buf + mdr_size(m);
-	return be64buftoh(m->tail_bytes);
+	if (type < MDR_AU8 || type > MDR_AM) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	if (!mdr_check_next_type(&m->m, type))
+		return MDR_FAIL;
+	return mdr_pack_array(&m->m, type, n, a);
 }
 
 static ptrdiff_t
@@ -1158,9 +1465,6 @@ mdr_print(FILE *out, const struct mdr *m)
 		fprintf(out, "  %-18s: 0x%08x:0x%04x:0x%04x / %s\n",
 		    "DCV/label", mdr_domain(m), mdr_code(m),
 		    mdr_variant(m), spec->label);
-	if (mdr_features(m) & MDR_FTAILBYTES)
-		fprintf(out, "  %-18s: %" PRIu64 "\n",
-		    "Tail bytes", mdr_tail_bytes(m, NULL));
 	if (mdr_features(m) & MDR_FSTREAMID)
 		fprintf(out, "  %-18s: %" PRIu64 "\n",
 		    "Stream ID", mdr_stream_id(m));
@@ -1174,7 +1478,6 @@ mdr_print(FILE *out, const struct mdr *m)
 			fprintf(out, "%02x", *t);
 		fprintf(out, "\n");
 	}
-	fprintf(out, "\n");
 	fprintf(out, "  Payload (%" PRIu64 " bytes):\n",
 	    mdr_size(m) - mdr_hdr_size(mdr_features(m)));
 
@@ -1209,7 +1512,6 @@ mdr_print(FILE *out, const struct mdr *m)
 		return MDR_FAIL;
 	}
 
-	fprintf(out, "\n");
 
 	/*
 	 * fi indexes the unpacked vector, f the spec fields. They advance
@@ -1287,7 +1589,6 @@ mdr_print(FILE *out, const struct mdr *m)
 		}
 	}
 
-	fprintf(out, "\n");
 	return 0;
 }
 
@@ -1506,6 +1807,10 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 		return MDR_FAIL;
 	}
 
+	/*
+	 * Record how many bytes our RSEQ is using before its actual
+	 * bytes.
+	 */
 	htobe64buf(m->buf + (start_offset - sizeof(uint64_t)),
 	    (m->pos - m->buf) - start_offset);
 
@@ -1579,22 +1884,36 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 	return mdr_tell(m);
 }
 
-/* Deprecated */
-int
-mdr_register_builtin_specs(void)
+ptrdiff_t
+pmdr_pack_rsvb_begin(struct pmdr *m, void **dst, uint64_t req_sz)
 {
-	return mdr_load_specs(NULL, NULL);
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	return mdr_pack_rsvb_begin(&m->m, dst, req_sz);
 }
 
-/* Deprecated. Use mdr_registry_get. No more static spec register. */
-const struct mdr_spec *
-mdr_register_spec(struct mdr_def *def)
+ptrdiff_t
+pmdr_pack_rsvb_finish(struct pmdr *m, uint64_t actual_sz)
 {
-	return mdr_registry_get(def->dcv);
+	if (m == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	return mdr_pack_rsvb_finish(&m->m, actual_sz);
+}
+
+ptrdiff_t
+pmdr_pack_rsvb(struct pmdr *m, void **dst, uint64_t req_sz)
+{
+	if (mdr_pack_rsvb_begin(&m->m, dst, req_sz) == MDR_FAIL)
+		return MDR_FAIL;
+	return mdr_pack_rsvb_finish(&m->m, req_sz);
 }
 
 const struct mdr_spec *
-mdr_register_spec_internal(struct mdr_def_long *def)
+mdr_register_spec_internal(struct mdr_def *def)
 {
 	int              n, vec_sz = 0, in_repeat = 0;
 	struct mdr_spec *spec;
@@ -1677,6 +1996,8 @@ mdr_register_spec_internal(struct mdr_def_long *def)
 		}
 	}
 
+	spec->base_sz = mdr_spec_base_sz(spec, 0);
+
 	if (RB_INSERT(mdr_specs_by_id, &mdr_registry.by_id, spec) != NULL) {
 		free(spec);
 		errno = EEXIST;
@@ -1724,19 +2045,6 @@ mdr_get_spec_by_label(const char *label)
 	if (r == NULL)
 		errno = ENOENT;
 	return r;
-}
-
-const struct mdr_spec *
-mdr_registry_get(uint64_t dcv)
-{
-	return mdr_get_spec(dcv);
-}
-
-/* Deprecated */
-void
-mdr_registry_clear(void)
-{
-	mdr_clear_specs();
 }
 
 void
@@ -1863,6 +2171,16 @@ pmdr_tell(const struct pmdr *m)
 		return -1;
 	}
 	return mdr_tell(&m->m);
+}
+
+ptrdiff_t
+pmdr_avail(const struct pmdr *m)
+{
+	if (m == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+	return m->m.buf_sz - mdr_tell(&m->m);
 }
 
 ptrdiff_t
@@ -2126,7 +2444,6 @@ mdr_hdr_size(uint32_t features)
 	 *  - domain:     uint32_t
 	 *  - code:       uint16_t
 	 *  - variant:    uint16_t
-	 *  - tail_bytes: uint64_t           (optional)
 	 *  - stream_id:  uint64_t           (optional)
 	 *  - acct_id:    uint64_t           (optional)
 	 *  - trace_id:   union mdr_trace_id (optional)
@@ -2134,8 +2451,6 @@ mdr_hdr_size(uint32_t features)
 	n = sizeof(uint64_t) +
 	    (2 * sizeof(uint32_t)) +
 	    (2 * sizeof(uint16_t));
-	if (features & MDR_FTAILBYTES)
-		n += sizeof(uint64_t);
 	if (features & MDR_FSTREAMID)
 		n += sizeof(uint64_t);
 	if (features & MDR_FACCTID)
@@ -2155,26 +2470,6 @@ umdr_pending(const struct umdr *m)
 	if (m->m.buf_sz >= umdr_size(m))
 		return 0;
 	return umdr_size(m) - m->m.buf_sz;
-}
-
-uint64_t
-pmdr_tail_bytes(const struct pmdr *m, void **dst)
-{
-	if (m == NULL) {
-		errno = EINVAL;
-		return MDR_FAIL;
-	}
-	return mdr_tail_bytes(&m->m, dst);
-}
-
-uint64_t
-umdr_tail_bytes(const struct umdr *m, void **dst)
-{
-	if (m == NULL) {
-		errno = EINVAL;
-		return MDR_FAIL;
-	}
-	return mdr_tail_bytes(&m->m, dst);
 }
 
 /*
@@ -2210,6 +2505,9 @@ pmdr_init(struct pmdr *pm, void *buf, size_t buf_sz, uint32_t features)
 
 	m->spec = NULL;
 	m->spec_fld_idx = 0;
+	m->fld_open = 0;
+	m->rsvb_req_sz = 0;
+	m->mdr_req_sz = 0;
 	m->pos = m->buf;
 	m->accept_features = features;
 
@@ -2221,13 +2519,6 @@ pmdr_init(struct pmdr *pm, void *buf, size_t buf_sz, uint32_t features)
 
 	m->dcv = (uint64_t *)m->pos;
 	m->pos += sizeof(*m->dcv);
-
-	if (features & MDR_FTAILBYTES) {
-		m->tail_bytes = (uint64_t *)m->pos;
-		m->pos += sizeof(*m->tail_bytes);
-		bzero(m->tail_bytes, sizeof(uint64_t));
-	} else
-		m->tail_bytes = NULL;
 
 	if (features & MDR_FSTREAMID) {
 		m->stream_id = (uint64_t *)m->pos;
@@ -2257,11 +2548,8 @@ pmdr_init(struct pmdr *pm, void *buf, size_t buf_sz, uint32_t features)
 }
 
 ptrdiff_t
-pmdr_pack(struct pmdr *pm, const struct mdr_spec *spec, struct pmdr_vec *pvec,
-    size_t pvec_sz)
+pmdr_pack_begin(struct pmdr *pm, const struct mdr_spec *spec)
 {
-	ptrdiff_t   r;
-	int         i;
 	struct mdr *m;
 
 	if (pm == NULL || spec == NULL) {
@@ -2273,25 +2561,32 @@ pmdr_pack(struct pmdr *pm, const struct mdr_spec *spec, struct pmdr_vec *pvec,
 	m->pos = m->buf + mdr_hdr_size(mdr_features(m));
 	m->spec = spec;
 	m->spec_fld_idx = 0;
+	m->rsvb_req_sz = 0;
+	m->mdr_req_sz = 0;
 	htobe64buf(m->dcv, spec->dcv);
 
-	if (pvec_sz < m->spec->vec_size) {
+	return mdr_tell(m);
+}
+
+ptrdiff_t
+pmdr_pack_some(struct pmdr *pm, struct pmdr_vec *pvec, size_t pvec_sz)
+{
+	ptrdiff_t   r;
+	int         i;
+	struct mdr *m;
+
+	if (pm == NULL || (pvec == NULL && pvec_sz > 0)) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
+	m = &pm->m;
 
-	for (i = 0; i < pvec_sz && i < m->spec->vec_size; i++) {
-		if (pvec[i].type == MDR_RSVB) {
-			if (m->spec->fields[m->spec_fld_idx].type != MDR_B) {
-				errno = EINVAL;
-				goto fail;
-			}
-		} else if (pvec[i].type !=
-		    m->spec->fields[m->spec_fld_idx].type) {
-			errno = EINVAL;
-			goto fail;
-		}
-
+	for (i = 0;
+	    i < pvec_sz && m->spec_fld_idx < m->spec->field_count; i++) {
+		/*
+		 * Arrays don't do their own type check and don't advance
+		 * the index.
+		 */
 		if (pvec[i].type >= MDR_AU8 && pvec[i].type <= MDR_AM)
 			if (!mdr_check_next_type(m, pvec[i].type))
 				return MDR_FAIL;
@@ -2300,43 +2595,43 @@ pmdr_pack(struct pmdr *pm, const struct mdr_spec *spec, struct pmdr_vec *pvec,
 		switch (pvec[i].type) {
 		case MDR_U8:
 			nv.u8 = pvec[i].v.u8;
-			r = mdr_pack_num(m, MDR_U8, nv, sizeof(uint8_t));
+			r = mdr_pack_num(m, MDR_U8, nv);
 			break;
 		case MDR_U16:
 			nv.u16 = pvec[i].v.u16;
-			r = mdr_pack_num(m, MDR_U16, nv, sizeof(uint16_t));
+			r = mdr_pack_num(m, MDR_U16, nv);
 			break;
 		case MDR_U32:
 			nv.u32 = pvec[i].v.u32;
-			r = mdr_pack_num(m, MDR_U32, nv, sizeof(uint32_t));
+			r = mdr_pack_num(m, MDR_U32, nv);
 			break;
 		case MDR_U64:
 			nv.u64 = pvec[i].v.u64;
-			r = mdr_pack_num(m, MDR_U64, nv, sizeof(uint64_t));
+			r = mdr_pack_num(m, MDR_U64, nv);
 			break;
 		case MDR_I8:
 			nv.i8 = pvec[i].v.i8;
-			r = mdr_pack_num(m, MDR_I8, nv, sizeof(int8_t));
+			r = mdr_pack_num(m, MDR_I8, nv);
 			break;
 		case MDR_I16:
 			nv.i16 = pvec[i].v.i16;
-			r = mdr_pack_num(m, MDR_I16, nv, sizeof(int16_t));
+			r = mdr_pack_num(m, MDR_I16, nv);
 			break;
 		case MDR_I32:
 			nv.i32 = pvec[i].v.i32;
-			r = mdr_pack_num(m, MDR_I32, nv, sizeof(int32_t));
+			r = mdr_pack_num(m, MDR_I32, nv);
 			break;
 		case MDR_I64:
 			nv.i64 = pvec[i].v.i64;
-			r = mdr_pack_num(m, MDR_I64, nv, sizeof(int64_t));
+			r = mdr_pack_num(m, MDR_I64, nv);
 			break;
 		case MDR_F32:
 			nv.f32 = pvec[i].v.f32;
-			r = mdr_pack_num(m, MDR_F32, nv, sizeof(float));
+			r = mdr_pack_num(m, MDR_F32, nv);
 			break;
 		case MDR_F64:
 			nv.f64 = pvec[i].v.f64;
-			r = mdr_pack_num(m, MDR_F64, nv, sizeof(double));
+			r = mdr_pack_num(m, MDR_F64, nv);
 			break;
 		case MDR_B:
 			if (!mdr_check_next_type(m, MDR_B))
@@ -2350,8 +2645,10 @@ pmdr_pack(struct pmdr *pm, const struct mdr_spec *spec, struct pmdr_vec *pvec,
 			r = mdr_pack_str_nochk(m, pvec[i].v.s);
 			break;
 		case MDR_RSVB:
-			r = mdr_pack_rsvb(m, pvec[i].v.rsvb.dst,
-			    pvec[i].v.rsvb.sz);
+			if (mdr_pack_rsvb_begin(m, pvec[i].v.rsvb.dst,
+			    pvec[i].v.rsvb.sz) == MDR_FAIL)
+				goto fail;
+			r = mdr_pack_rsvb_finish(m, pvec[i].v.rsvb.sz);
 			break;
 		case MDR_M:
 			if (!mdr_check_next_type(m, MDR_M))
@@ -2436,6 +2733,36 @@ fail:
 	return MDR_FAIL;
 }
 
+ptrdiff_t
+pmdr_pack_finish(struct pmdr *pm)
+{
+	struct mdr *m;
+
+	if (pm == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	m = &pm->m;
+
+	if (m->spec_fld_idx < m->spec->field_count) {
+		errno = EAGAIN;
+		return MDR_FAIL;
+	}
+
+	return mdr_update_size(m);
+}
+
+ptrdiff_t
+pmdr_pack(struct pmdr *pm, const struct mdr_spec *spec, struct pmdr_vec *pvec,
+    size_t pvec_sz)
+{
+	if (pmdr_pack_begin(pm, spec) == MDR_FAIL)
+		return MDR_FAIL;
+	if (pmdr_pack_some(pm, pvec, pvec_sz) == MDR_FAIL)
+		return MDR_FAIL;
+	return pmdr_pack_finish(pm);
+}
+
 /*
  * umdr_init0 must be called first on umdst.
  */
@@ -2467,6 +2794,8 @@ umdr_copy(struct umdr *umdst, const struct umdr *umsrc)
 
 	dst->spec = src->spec;
 	dst->spec_fld_idx = 0;
+	dst->rsvb_req_sz = 0;
+	dst->mdr_req_sz = 0;
 	dst->pos = dst->buf;
 
 	dst->size = (uint64_t *)dst->pos;
@@ -2477,12 +2806,6 @@ umdr_copy(struct umdr *umdst, const struct umdr *umsrc)
 
 	dst->dcv = (uint64_t *)dst->pos;
 	dst->pos += sizeof(*dst->dcv);
-
-	if (mdr_features(dst) & MDR_FTAILBYTES) {
-		dst->tail_bytes = (uint64_t *)dst->pos;
-		dst->pos += sizeof(*dst->tail_bytes);
-	} else
-		dst->tail_bytes = NULL;
 
 	if (mdr_features(dst) & MDR_FSTREAMID) {
 		dst->stream_id = (uint64_t *)dst->pos;
@@ -2503,38 +2826,6 @@ umdr_copy(struct umdr *umdst, const struct umdr *umsrc)
 		dst->trace_id = NULL;
 
 	return mdr_tell(dst);
-}
-
-ptrdiff_t
-pmdr_add_tail_bytes(struct pmdr *m, uint64_t bytes_sz)
-{
-	if (m == NULL) {
-		errno = EINVAL;
-		return MDR_FAIL;
-	}
-
-	if (!(mdr_features(&m->m) & MDR_FTAILBYTES)) {
-		errno = ENOTSUP;
-		return MDR_FAIL;
-	}
-
-	if (m->m.spec == NULL) {
-		/*
-		 * We shouldn't allow adding tail bytes until we've
-		 * packed our regular payload.
-		 */
-		errno = EAGAIN;
-		return MDR_FAIL;
-	}
-
-	if (UINT64_MAX - pmdr_tail_bytes(m, NULL) < bytes_sz) {
-		errno = EOVERFLOW;
-		return MDR_FAIL;
-	}
-
-	htobe64buf(m->m.tail_bytes, pmdr_tail_bytes(m, NULL) + bytes_sz);
-
-	return mdr_update_size(&m->m);
 }
 
 ptrdiff_t
@@ -2671,7 +2962,7 @@ again:
 }
 
 ptrdiff_t
-mdr_fill(void *buf, size_t buf_sz, size_t *offset,
+mdr_fill(void *buf, size_t buf_sz, uint64_t *offset,
     ssize_t(*readcb)(void *, size_t, void *), void *args)
 {
 	int       r;
@@ -2748,10 +3039,12 @@ umdr_init(struct umdr *um, const void *buf, size_t buf_sz,
 	m->buf = (void *)buf;
 	m->buf_sz = buf_sz;
 	m->pos = m->buf;
-	m->tail_bytes = 0;
 	m->dyn = 0;
 	m->spec = NULL;
 	m->spec_fld_idx = 0;
+	m->fld_open = 0;
+	m->rsvb_req_sz = 0;
+	m->mdr_req_sz = 0;
 	m->accept_features = accept_features;
 
 	m->size = (uint64_t *)m->pos;
@@ -2806,12 +3099,6 @@ umdr_init(struct umdr *um, const void *buf, size_t buf_sz,
 
 	m->dcv = (uint64_t *)m->pos;
 	m->pos += sizeof(*m->dcv);
-
-	if (mdr_features(m) & MDR_FTAILBYTES) {
-		m->tail_bytes = (uint64_t *)m->pos;
-		m->pos += sizeof(*m->tail_bytes);
-	} else
-		m->tail_bytes = NULL;
 
 	if (mdr_features(m) & MDR_FSTREAMID) {
 		m->stream_id = (uint64_t *)m->pos;
@@ -2870,10 +3157,12 @@ umdr_init0(struct umdr *um, const void *buf, size_t buf_sz,
 	m->buf = (void *)buf;
 	m->buf_sz = buf_sz;
 	m->pos = m->buf;
-	m->tail_bytes = 0;
 	m->dyn = 0;
 	m->spec = NULL;
 	m->spec_fld_idx = 0;
+	m->fld_open = 0;
+	m->rsvb_req_sz = 0;
+	m->mdr_req_sz = 0;
 	m->accept_features = accept_features;
 
 	m->size = (uint64_t *)m->pos;
@@ -2909,7 +3198,7 @@ umdr_unpack(struct umdr *um, const struct mdr_spec *spec, struct umdr_vec *uvec,
 	m->pos = m->buf + mdr_hdr_size(mdr_features(m));
 
 	if (spec == NULL) {
-		if ((m->spec = mdr_registry_get(mdr_dcv(m))) == NULL) {
+		if ((m->spec = mdr_get_spec(mdr_dcv(m))) == NULL) {
 			if (errno == ENOENT)
 				errno = ENOTSUP;
 			return MDR_FAIL;
@@ -3362,79 +3651,79 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 	if (st == MDR_FAIL)
 		goto fail;
 
-	if ((mdr_msg_null = mdr_registry_get(MDR_DCV_MDR_NULL)) == NULL) {
+	if ((mdr_msg_null = mdr_get_spec(MDR_DCV_MDR_NULL)) == NULL) {
 		spec_name = "MDR_DCV_MDR_NULL";
 		goto notfound;
 	}
-	if ((mdr_msg_ping = mdr_registry_get(MDR_DCV_MDR_PING)) == NULL) {
+	if ((mdr_msg_ping = mdr_get_spec(MDR_DCV_MDR_PING)) == NULL) {
 		spec_name = "MDR_DCV_MDR_PING";
 		goto notfound;
 	}
-	if ((mdr_msg_pong = mdr_registry_get(MDR_DCV_MDR_PONG)) == NULL) {
+	if ((mdr_msg_pong = mdr_get_spec(MDR_DCV_MDR_PONG)) == NULL) {
 		spec_name = "MDR_DCV_MDR_PONG";
 		goto notfound;
 	}
-	if ((mdr_msg_ok = mdr_registry_get(MDR_DCV_MDR_OK)) == NULL) {
+	if ((mdr_msg_ok = mdr_get_spec(MDR_DCV_MDR_OK)) == NULL) {
 		spec_name = "MDR_DCV_MDR_OK";
 		goto notfound;
 	}
-	if ((mdr_msg_error = mdr_registry_get(MDR_DCV_MDR_ERROR)) == NULL) {
+	if ((mdr_msg_error = mdr_get_spec(MDR_DCV_MDR_ERROR)) == NULL) {
 		spec_name = "MDR_DCV_MDR_ERROR";
 		goto notfound;
 	}
 
-	if ((mdr_msg_mdrd_bein = mdr_registry_get(MDR_DCV_MDRD_BEIN)) == NULL) {
+	if ((mdr_msg_mdrd_bein = mdr_get_spec(MDR_DCV_MDRD_BEIN)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BEIN";
 		goto notfound;
 	}
 	if ((mdr_msg_mdrd_beout =
-	    mdr_registry_get(MDR_DCV_MDRD_BEOUT)) == NULL) {
+	    mdr_get_spec(MDR_DCV_MDRD_BEOUT)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BEOUT";
 		goto notfound;
 	}
 	if ((mdr_msg_mdrd_beout_empty =
-	    mdr_registry_get(MDR_DCV_MDRD_BEOUT_EMPTY)) == NULL) {
+	    mdr_get_spec(MDR_DCV_MDRD_BEOUT_EMPTY)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BEOUT_EMPTY";
 		goto notfound;
 	}
 	if ((mdr_msg_mdrd_beclose =
-	    mdr_registry_get(MDR_DCV_MDRD_BECLOSE)) == NULL) {
+	    mdr_get_spec(MDR_DCV_MDRD_BECLOSE)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BECLOSE";
 		goto notfound;
 	}
 	if ((mdr_msg_mdrd_besesserr =
-	    mdr_registry_get(MDR_DCV_MDRD_BESESSERR)) == NULL) {
+	    mdr_get_spec(MDR_DCV_MDRD_BESESSERR)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BESESSERR";
 		goto notfound;
 	}
 	if ((mdr_msg_mdrd_bebackoff =
-	    mdr_registry_get(MDR_DCV_MDRD_BEBACKOFF)) == NULL) {
+	    mdr_get_spec(MDR_DCV_MDRD_BEBACKOFF)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BEBACKOFF";
 		goto notfound;
 	}
 	if ((mdr_msg_mdrd_beresume =
-	    mdr_registry_get(MDR_DCV_MDRD_BERESUME)) == NULL) {
+	    mdr_get_spec(MDR_DCV_MDRD_BERESUME)) == NULL) {
 		spec_name = "MDR_DCV_MDRD_BERESUME";
 		goto notfound;
 	}
 
 	if ((mdr_msg_fileserve_get =
-	    mdr_registry_get(MDR_DCV_FILESERVE_GET)) == NULL) {
+	    mdr_get_spec(MDR_DCV_FILESERVE_GET)) == NULL) {
 		spec_name = "MDR_DCV_FILESERVE_GET";
 		goto notfound;
 	}
 	if ((mdr_msg_fileserve_get_ok =
-	    mdr_registry_get(MDR_DCV_FILESERVE_GET_OK)) == NULL) {
+	    mdr_get_spec(MDR_DCV_FILESERVE_GET_OK)) == NULL) {
 		spec_name = "MDR_DCV_FILESERVE_GET_OK";
 		goto notfound;
 	}
 	if ((mdr_msg_fileserve_put =
-	    mdr_registry_get(MDR_DCV_FILESERVE_PUT)) == NULL) {
+	    mdr_get_spec(MDR_DCV_FILESERVE_PUT)) == NULL) {
 		spec_name = "MDR_DCV_FILESERVE_PUT";
 		goto notfound;
 	}
 	if ((mdr_msg_fileserve_bytes =
-	    mdr_registry_get(MDR_DCV_FILESERVE_BYTES)) == NULL) {
+	    mdr_get_spec(MDR_DCV_FILESERVE_BYTES)) == NULL) {
 		spec_name = "MDR_DCV_FILESERVE_BYTES";
 		goto notfound;
 	}

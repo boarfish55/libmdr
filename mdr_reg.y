@@ -76,7 +76,7 @@ static enum {
 	ST_COMMENT
 } state = ST_NONE;
 
-static struct mdr_def_long reg_entry = { 0, "", NULL, 0, 0 };
+static struct mdr_def reg_entry = { 0, "", NULL, 0, 0 };
 
 static void
 mdr_reg_error_default(const char *msg) {

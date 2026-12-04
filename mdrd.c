@@ -6,6 +6,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -97,41 +98,43 @@ extern char *optarg;
 extern int   optind, opterr, optopt;
 
 struct mdrd_conf mdrd_conf = {
-	"_mdrd",                       /* uid */
-	"_mdrd",                       /* gid */
-	0,                             /* enable coredumps */
-	"/var/run/mdrd_counters.sock", /* counters_sock */
-	"/var/run/mdrd.pid",           /* pid_file */
-	"",                            /* ca_file */
-	"",                            /* cert_file */
-	"",                            /* crl_file */
-	"",                            /* crl_path */
-	"",                            /* key_file */
-	0,                             /* require_client_cert */
-	1,                             /* monitor_ssl_files */
-	300,                           /* crl_scan_interval_sec */
-	9790,                          /* port */
-	128,                           /* listen_backlog */
-	4,                             /* prefork */
-	1000,                          /* max_clients */
-	100,                           /* max_conn_per_ip */
-	131072,                        /* max_queued_bytes */
-	2,                             /* socket_timeout_min */
-	10,                            /* socket_timeout_max */
-	16384,                         /* max_payload_size */
-	4096,                          /* max_cert_size */
-	0,                             /* use_rcv_lowat */
-	0,                             /* so_debug */
-	0,                             /* rcvbuf */
-	0,                             /* sndbuf */
-	NULL,                          /* allowed_mdr_domains */
-	0,                             /* dbg_delay_to_backend_seconds */
-	NULL,                          /* spec_paths */
-	NULL,                          /* backend_argv */
-	"_mdrd",                       /* backend_uid */
-	"_mdrd",                       /* backend_gid */
-	"stdio rpath flock",           /* backend_promises */
-	NULL                           /* backend_unveils */
+	"_mdrd",                           /* uid */
+	"_mdrd",                           /* gid */
+	0,                                 /* enable coredumps */
+	"/var/run/mdrd_counters.sock",     /* counters_sock */
+	"/var/run/mdrd.pid",               /* pid_file */
+	"",                                /* ca_file */
+	"",                                /* cert_file */
+	"",                                /* crl_file */
+	"",                                /* crl_path */
+	"",                                /* key_file */
+	0,                                 /* require_client_cert */
+	1,                                 /* monitor_ssl_files */
+	300,                               /* crl_scan_interval_sec */
+	9790,                              /* port */
+	128,                               /* listen_backlog */
+	4,                                 /* prefork */
+	1000,                              /* max_clients */
+	100,                               /* max_conn_per_ip */
+	131072,                            /* max_recv_queue_size */
+	131072,                            /* max_send_queue_size */
+	2,                                 /* socket_timeout_min */
+	10,                                /* socket_timeout_max */
+	MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT,  /* max_client_msg_size */
+	MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT, /* max_backend_msg_size */
+	MDRD_MAX_CERT_SIZE_DEFAULT,        /* max_cert_size */
+	0,                                 /* use_rcv_lowat */
+	0,                                 /* so_debug */
+	0,                                 /* rcvbuf */
+	0,                                 /* sndbuf */
+	NULL,                              /* allowed_mdr_domains */
+	0,                                 /* dbg_delay_to_backend_seconds */
+	NULL,                              /* spec_paths */
+	NULL,                              /* backend_argv */
+	"_mdrd",                           /* backend_uid */
+	"_mdrd",                           /* backend_gid */
+	"stdio rpath flock",               /* backend_promises */
+	NULL                               /* backend_unveils */
 };
 
 struct flatconf flatconf_vars[] = {
@@ -244,10 +247,16 @@ struct flatconf flatconf_vars[] = {
 		sizeof(mdrd_conf.max_conn_per_ip)
 	},
 	{
-		"max_queued_bytes",
+		"max_recv_queue_size",
 		FLATCONF_ULONG,
-		&mdrd_conf.max_queued_bytes,
-		sizeof(mdrd_conf.max_queued_bytes)
+		&mdrd_conf.max_recv_queue_size,
+		sizeof(mdrd_conf.max_recv_queue_size)
+	},
+	{
+		"max_send_queue_size",
+		FLATCONF_ULONG,
+		&mdrd_conf.max_send_queue_size,
+		sizeof(mdrd_conf.max_send_queue_size)
 	},
 	{
 		"socket_timeout_min",
@@ -262,10 +271,16 @@ struct flatconf flatconf_vars[] = {
 		sizeof(mdrd_conf.socket_timeout_max)
 	},
 	{
-		"max_payload_size",
+		"max_client_msg_size",
 		FLATCONF_ULONG,
-		&mdrd_conf.max_payload_size,
-		sizeof(mdrd_conf.max_payload_size)
+		&mdrd_conf.max_client_msg_size,
+		sizeof(mdrd_conf.max_client_msg_size)
+	},
+	{
+		"max_backend_msg_size",
+		FLATCONF_ULONG,
+		&mdrd_conf.max_backend_msg_size,
+		sizeof(mdrd_conf.max_backend_msg_size)
 	},
 	{
 		"max_cert_size",
@@ -1498,6 +1513,7 @@ main(int argc, char **argv)
 	X509_STORE       *store;
 	char            **unveils;
 	int               status = 0;
+	char              numbuf[sizeof("18446744073709551615")];
 
 	while ((opt = getopt(argc, argv, "c:hfd")) != -1) {
 		switch (opt) {
@@ -1584,9 +1600,30 @@ main(int argc, char **argv)
 	    mdrd_conf.socket_timeout_max)
 		errx(1, "socket timeout min > max");
 
-	if (mdrd_conf.max_queued_bytes < mdrd_conf.max_payload_size * 2)
-		errx(1, "max_queued_bytes must be at least twice "
-		    "max_payload_size");
+	if (mdrd_conf.max_backend_msg_size < MDRD_MAX_BACKEND_MSG_SIZE_LBOUND)
+		errx(1, "max_backend_msg_size must be at least %" PRIu64
+		    " bytes", (uint64_t)MDRD_MAX_BACKEND_MSG_SIZE_LBOUND);
+
+	snprintf(numbuf, sizeof(numbuf), "%" PRIu64,
+	    mdrd_conf.max_client_msg_size);
+	if (setenv("MDRD_MAX_CLIENT_MSG_SIZE", numbuf, 1) == -1)
+		err(1, "setenv");
+	snprintf(numbuf, sizeof(numbuf), "%" PRIu64,
+	    mdrd_conf.max_backend_msg_size);
+	if (setenv("MDRD_MAX_BACKEND_MSG_SIZE", numbuf, 1) == -1)
+		err(1, "setenv");
+	snprintf(numbuf, sizeof(numbuf), "%" PRIu64, mdrd_conf.max_cert_size);
+	if (setenv("MDRD_MAX_CERT_SIZE", numbuf, 1) == -1)
+		err(1, "setenv");
+
+	if (mdrd_conf.max_recv_queue_size <
+	    mdrd_conf.max_client_msg_size * 2)
+		errx(1, "max_recv_queue_size must be at least twice "
+		    "max_client_msg_size");
+	if (mdrd_conf.max_send_queue_size <
+	    mdrd_conf.max_backend_msg_size * 2)
+		errx(1, "max_send_queue_size must be at least twice "
+		    "max_backend_msg_size");
 
 	sigemptyset(&act.sa_mask);
 	act.sa_flags = 0;

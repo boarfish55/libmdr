@@ -802,3 +802,33 @@ hex2bin(uint8_t *dst, size_t dst_sz, const char *src)
 	}
 	return i;
 }
+
+uint64_t
+be64buftoh(const void *p)
+{
+	uint64_t v;
+	memcpy(&v, p, sizeof(uint64_t));
+	return be64toh(v);
+}
+
+uint32_t
+be32buftoh(const void *p)
+{
+	uint32_t v;
+	memcpy(&v, p, sizeof(uint32_t));
+	return be32toh(v);
+}
+
+void
+htobe64buf(void *p, uint64_t v)
+{
+	v = htobe64(v);
+	memcpy(p, &v, sizeof(uint64_t));
+}
+
+void
+htobe32buf(void *p, uint32_t v)
+{
+	v = htobe32(v);
+	memcpy(p, &v, sizeof(uint32_t));
+}

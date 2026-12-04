@@ -249,75 +249,6 @@ test_pack_reserved_bytes()
 }
 
 static struct test_status *
-test_long_tail_bytes()
-{
-	uint64_t         r, tbsz;
-	char             buf[4096];
-	char             stra[1024];
-	char             strb[128];
-	void            *dst, *tb;
-	char             strab_expected[2048], strab[2048];
-	int              i, j;
-	struct pmdr      pm;
-	struct pmdr_vec  pv[1];
-	struct umdr      um;
-	struct umdr_vec  uv[1];
-
-	for (i = 0; i < sizeof(stra) - 1; i++) {
-		stra[i] = 'a';
-		strab_expected[i] = 'a';
-	}
-	stra[i] = '\0';
-
-	for (j = 0; j < sizeof(strb) - 1; j++, i++) {
-		strb[j] = 'b';
-		strab_expected[i] = 'b';
-	}
-	strb[j] = '\0';
-	strab_expected[i] = '\0';
-
-	pmdr_init(&pm, buf, sizeof(buf), MDR_FTAILBYTES);
-	if (pmdr_pack(&pm, mdr_msg_ping, pv, 0) == MDR_FAIL)
-		return ERR(errno, "pmdr_pack");
-
-	/*
-	 * Make space for tail bytes after the MDR payload,
-	 * twice for each of our strings
-	 */
-	if ((r = pmdr_add_tail_bytes(&pm, strlen(stra))) == MDR_FAIL)
-		return ERR(errno, "mdr_add_tail_bytes stra");
-	if ((r = pmdr_add_tail_bytes(&pm, strlen(strb))) == MDR_FAIL)
-		return ERR(errno, "mdr_add_tail_bytes strb");
-
-	/* Fill the reserved space with our strings */
-	pmdr_tail_bytes(&pm, &dst);
-	memcpy(dst, stra, strlen(stra));
-	memcpy((char *)dst + strlen(stra), strb, strlen(strb));
-
-	/* Test decoding when we disallow tail bytes */
-	r = umdr_init(&um, pmdr_buf(&pm), pmdr_size(&pm), MDR_FNONE);
-	if (r != MDR_FAIL || errno != ENOTSUP)
-		return ERR(0, "mdr_unpack_hdr should have failed with ENOTSUP");
-
-	if (umdr_init(&um, pmdr_buf(&pm), pmdr_size(&pm), MDR_FTAILBYTES)
-	    == MDR_FAIL)
-		return ERR(errno, "umdr_init");
-	if (umdr_unpack(&um, mdr_msg_ping, uv, 0) == MDR_FAIL)
-		return ERR(errno, "umdr_unpack");
-
-	/* Copy all tail bytes after payload into strab */
-	bzero(strab, sizeof(strab));
-	tbsz = umdr_tail_bytes(&um, &tb);
-	memcpy(strab, tb, tbsz);
-
-	/* Then compare */
-	if (memcmp(strab, strab_expected, tbsz) != 0)
-		return ERR(0, "bytes don't match");
-
-	return success();
-}
-
-static struct test_status *
 test_null_bytes()
 {
 	struct pmdr     pm;
@@ -385,7 +316,7 @@ test_limits()
 	struct pmdr_vec pv[1];
 	char            data[1];
 
-	if (pmdr_init(&pm, NULL, 0, MDR_FTAILBYTES) == MDR_FAIL)
+	if (pmdr_init(&pm, NULL, 0, MDR_FNONE) == MDR_FAIL)
 		return ERR(errno, "pmdr_init");
 
 	/*
@@ -422,31 +353,6 @@ test_limits()
 		    "but it succeeded");
 	if (errno != ENOMEM)
 		return ERR(0, "pmdr_pack: expected ENOMEM, "
-		    "got %d\n", errno);
-
-	/*
-	 * We should first pack a message successfully before adding
-	 * tail bytes.
-	 */
-	if (pmdr_add_tail_bytes(&pm, UINT64_MAX) != MDR_FAIL)
-		return ERR(0, "pmdr_pack: expected EAGAIN, "
-		    "but it succeeded");
-	if (errno != EAGAIN)
-		return ERR(errno,
-		    "mdr_add_tail_bytes: expected EAGAIN, got %d\n", errno);
-
-	pv[0].type = MDR_B;
-	pv[0].v.b.bytes = data;
-	pv[0].v.b.sz = 1;
-	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) == MDR_FAIL)
-		return ERR(0, "pmdr_pack");
-	if (pmdr_add_tail_bytes(&pm, UINT64_MAX) == MDR_FAIL)
-		return ERR(errno, "mdr_add_tail_bytes");
-	if (pmdr_add_tail_bytes(&pm, 1) != MDR_FAIL)
-		return ERR(0, "mdr_add_tail_bytes: expected EOVERFLOW, "
-		    "but it succeeded");
-	if (errno != EOVERFLOW)
-		return ERR(0, "mdr_add_tail_bytes: expected EOVERFLOW, "
 		    "got %d\n", errno);
 
 	pmdr_free(&pm);
@@ -839,15 +745,15 @@ test_mdr_spec_base_sz()
 {
 	size_t sz = mdr_spec_base_sz(msg_test_4, 0);
 
-	if (sz != 115)
+	if (sz != 107)
 		return ERR(0, "sz should be 115 but was %zu", sz);
 
 	sz = mdr_spec_base_sz(mdr_msg_mdrd_bein, 0);
-	if (sz != 150)
+	if (sz != 134)
 		return ERR(0, "sz should be 150 but was %zu", sz);
 
 	sz = mdr_hdr_size(MDR_FALL);
-	if (sz != 60)
+	if (sz != 52)
 		return ERR(0, "sz should be 60 but was %zu", sz);
 
 	return success();
@@ -1024,11 +930,6 @@ struct mdr_test {
 		&test_long_str
 	},
 	{
-		"long tail bytes",
-		1,
-		&test_long_tail_bytes
-	},
-	{
 		"limit",
 		1,
 		&test_limits
@@ -1133,6 +1034,6 @@ main(int argc, char **argv)
 			free(s->msg);
 		}
 	}
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return status;
 }

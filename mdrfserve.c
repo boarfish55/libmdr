@@ -81,10 +81,10 @@ get(BIO *b, const char *src, const char *dst)
 	int              fd, r;
 	struct pmdr      pm;
 	struct pmdr_vec  pv[1];
-	char             pbuf[16384];
+	char             pbuf[16384*2];
 	struct umdr      um;
 	struct umdr_vec  uv[3];
-	char             ubuf[16384];
+	char             ubuf[16384*2];
 	off_t            fsize;
 	off_t            offset;
 	struct timespec  ts = { get_delay / 1000, (get_delay % 1000) * 1000000};
@@ -163,10 +163,10 @@ put(BIO *b, const char *src, const char *dst)
 	int              fd, r;
 	struct pmdr      pm;
 	struct pmdr_vec  pv[3];
-	char             pbuf[16384];
+	char             pbuf[16384*2];
 	struct umdr      um;
 	struct umdr_vec  uv[3];
-	char             ubuf[16384];
+	char             ubuf[16384*2];
 	char             buf[12288];
 	struct stat      st;
 	off_t            offset;

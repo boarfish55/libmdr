@@ -13,6 +13,16 @@
 #include <mdr/mdr.h>
 #include <mdr/tlsev.h>
 
+#define MDRD_MAX_CERT_SIZE_DEFAULT         8192ULL
+#define MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT  16384ULL
+#define MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT 16384ULL
+
+/*
+ * 512 is chosen for the size of a mdr_msg_error plus enough space for
+ * at least a 256-byte message.
+ */
+#define MDRD_MAX_BACKEND_MSG_SIZE_LBOUND    512ULL
+
 /* Backend response flags */
 #define MDRD_BEOUT_FNONE  0x00000000
 #define MDRD_BEOUT_FCLOSE 0x00000001  /* Client connection should be closed */
@@ -21,47 +31,68 @@ __BEGIN_DECLS
 
 struct mdrd_besession;
 
-struct mdrd_recvhdl
+struct mdrd_backend
 {
+	int                    in_fd;
+	void                  *in_buf;
+	uint64_t               in_bufsz;
 	/*
-	 * User-provided fields
+	 * We need the umdr_vec here so the message doesn't
+	 * go out of scope.
+	 *
+	 * 'in_offset' is used to track how many bytes
+	 * we've received so far for our message and where to
+	 * pick up on the next iteration.
 	 */
-	void                  *buf;
-	size_t                 bufsz;
+	uint64_t               in_offset;
+	struct umdr           *msg;
+	struct umdr_vec       *uv;
+
+	int                    pvlen;
+	struct pmdr_vec       *pv;
+	struct pmdr            pm;
+	int                    out_fd;
+	uint32_t               out_flags;
+	void                  *out_buf;
+	uint64_t               out_bufsz;
+	int                    out_finalized; /* Tracks if final size was
+						 computed. */
+	uint64_t               out_msgsz;     /* Tracks how many bytes to be
+						 sent. Zero means no message
+						 queued, in which case 
+					         finalized will also be zero. */
+	uint64_t               out_offset;    /* Tracks current send offset;
+						 will be zero when no message
+						 is queued. */
+
 	int                    (*close_cb)(struct mdrd_besession *);
 	int                    (*session_err_cb)(struct mdrd_besession *);
 	int                    (*backoff_cb)(struct mdrd_besession *);
 	int                    (*resume_cb)(struct mdrd_besession *);
 
 	/*
-	 * We need the umdr_vec here so the message doesn't
-	 * go out of scope.
-	 *
-	 * We gave 6 items in the umdr_vec for a mdrd_bein
-	 * message. 'offset' is used to track how many bytes
-	 * we've received so far for our message and where to
-	 * pick up on the next iteration.
+	 * From env
 	 */
-	struct umdr_vec        uv[6];
-	size_t                 offset;
+	uint64_t               max_client_msg_size;
+	uint64_t               max_backend_msg_size;
+	uint64_t               max_cert_size;
 
-	/* Read fields */
-	struct umdr           *msg;
 	struct mdrd_besession *session;
+	struct idxdllist       sessions;
 };
 
 struct mdrd_besession
 {
-	uint64_t                     id;
-	int                          fd;
-	int                          is_new;
-	X509                        *cert;
-	struct sockaddr_in6          peer;
-	socklen_t                    peer_len;
-	void                        *data;
-	void                         (*free_data)(void *);
-	struct timespec              last_seen;
-	int                          must_free;
+	uint64_t             id;
+	int                  fd;
+	int                  is_new;
+	X509                *cert;
+	struct sockaddr_in6  peer;
+	socklen_t            peer_len;
+	void                *data;
+	void                 (*free_data)(void *);
+	int                  must_free;
+	struct mdrd_backend *be;
 };
 
 struct listener_counters {
@@ -100,10 +131,12 @@ struct mdrd_conf {
 	uint64_t prefork;
 	uint64_t max_clients;
 	uint64_t max_conn_per_ip;
-	uint64_t max_queued_bytes;
+	uint64_t max_recv_queue_size;
+	uint64_t max_send_queue_size;
 	uint64_t socket_timeout_min;
 	uint64_t socket_timeout_max;
-	uint64_t max_payload_size;
+	uint64_t max_client_msg_size;
+	uint64_t max_backend_msg_size;
 	uint64_t max_cert_size;
 	int      use_rcv_lowat;
 	int      so_debug;
@@ -121,12 +154,16 @@ struct mdrd_conf {
 	char **backend_unveils;
 };
 
-ptrdiff_t mdrd_recv(struct mdrd_recvhdl *, int);
+int       mdrd_backend_init(struct mdrd_backend *, int, int);
+int       mdrd_backend_free(struct mdrd_backend *,
+              void(*)(struct mdrd_besession *, void *), void *);
+int       mdrd_backend_flush(struct mdrd_backend *);
+uint64_t  mdrd_backend_pending(struct mdrd_backend *);
+int       mdrd_backend_abort(struct mdrd_backend *);
+ptrdiff_t mdrd_recv(struct mdrd_backend *, int);
 void      mdrd_besession_set_data(struct mdrd_besession *, void *,
               void(*)(void *));
-int       mdrd_purge_sessions_cb(struct mdrd_recvhdl *, time_t,
-              void(*)(struct mdrd_besession *, void *), void *);
-int       mdrd_purge_all_sessions(struct mdrd_recvhdl *,
+int       mdrd_purge_all_sessions(struct mdrd_backend *,
               void(*)(struct mdrd_besession *, void *), void *);
 
 int mdrd_unpack_beclose(struct umdr *, uint64_t *);
@@ -138,7 +175,10 @@ int mdrd_unpack_beresume(struct umdr *, uint64_t *);
 int mdrd_beout_error(const struct mdrd_besession *, uint32_t, uint32_t,
         const char *);
 int mdrd_beout_ok(const struct mdrd_besession *, uint32_t);
-int mdrd_beout(const struct mdrd_besession *, uint32_t, const struct pmdr *);
+int mdrd_beout_begin(const struct mdrd_besession *, uint32_t, void **,
+        uint64_t *);
+int mdrd_beout_finish(const struct mdrd_besession *);
+int mdrd_beout_abort(const struct mdrd_besession *);
 
 __END_DECLS
 

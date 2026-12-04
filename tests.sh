@@ -96,14 +96,16 @@ counters_sock = "$server_basedir/counters.sock"
 
 max_clients = 10000
 max_conn_per_ip = 25
-max_queued_bytes = 131072
+max_recv_queue_size = 131072
+max_send_queue_size = 131072
+max_client_msg_size = 16384
+max_backend_msg_size = 16384
 use_rcv_lowat = true
 so_debug = false
 rcvbuf = 0
 sndbuf = 0
 socket_timeout_min = 3
 socket_timeout_max = 300
-max_payload_size = 16384
 max_cert_size = 4096
 dbg_delay_to_backend_seconds = $DBG_DELAY
 
@@ -165,8 +167,9 @@ echo "* mdrd running with pid `cat $server_basedir/mdrd.pid`"
 cd $client_basedir
 $MDRFSERVE -D 50 -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
 	localhost:zeroes zeroes
+diff zeroes $server_basedir/zeroes
 
 dd if=/dev/zero of=zeroes2 bs=1k count=10000
 $MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
 	zeroes2 localhost:zeroes2
-
+diff zeroes2 $server_basedir/zeroes2

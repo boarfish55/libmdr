@@ -55,7 +55,7 @@ domain 0x0000000F MDR_RESERVED_F
 0x00000000:0x0004:0x0007 mdr.test.7 [u32,u64,i8,i32,i64,f32,f64,b,au8,ai16,af64,as]
 
 # MDRD
-0x00000001:0x0001:0x0000 mdrd.bein u64:id,i32:fd,b:peer_ip,u16:peer_port,m:msg,b:peer_cert
+0x00000001:0x0001:0x0000 mdrd.bein u64:id,i32:fd,b:peer_ip,u16:peer_port,b:peer_cert,m:msg
 0x00000001:0x0002:0x0000 mdrd.beout u64:id,i32:fd,u32:flags,m:msg
 0x00000001:0x0002:0x0001 mdrd.beout.empty u64:id,i32:fd,u32:flags
 0x00000001:0x0003:0x0000 mdrd.beclose u64:id
