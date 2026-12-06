@@ -161,6 +161,16 @@ process_messages()
 			xlog_strerror(LOG_ERR, errno, "mdrd_beout_begin");
 			continue;
 		}
+		if (umdr_size(mdrb.msg) > dstsz) {
+			if (mdrd_beout_error(mdrb.session,
+			    MDRD_BEOUT_FCLOSE, MDR_ERR_SZEX,
+			    "reply cannot fit in buffer") == MDR_FAIL) {
+				xlog_strerror(LOG_ERR, errno,
+				    "mdr_beout_error");
+				exit(1);
+			}
+			continue;
+		}
 		memcpy(msgdst, umdr_buf(mdrb.msg),
 		    MIN(umdr_size(mdrb.msg), dstsz));
 		if (mdrd_beout_finish(mdrb.session) == MDR_FAIL) {

@@ -385,12 +385,6 @@ pack_bein(struct pmdr *m, uint64_t id, int fd, struct sockaddr_in6 *peer,
 	if (peer_cert != NULL)
 		i2d_X509(peer_cert, &cert_buf);
 
-	if (pmdr_pack_mdr_begin(m, &msgdst, umdr_size(msg)) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno,
-		    "%s: pmdr_pack_mdr_begin()", __func__);
-		return -1;
-	}
-
 	/*
 	 * We don't actually copy the message payload. In order to avoid
 	 * another memory copy, we're just reserving the space and
@@ -400,16 +394,9 @@ pack_bein(struct pmdr *m, uint64_t id, int fd, struct sockaddr_in6 *peer,
 	 * bytes to send before sending the actual client message.
 	 * This is a bit of a hack, but worth it.
 	 */
-	// TODO: maybe provide a real API for this?
-	htobe64buf(msgdst, umdr_size(msg));
-	if (pmdr_pack_mdr_finish(m) == MDR_FAIL) {
+	if (pmdr_pack_mdr_reserve(m, &msgdst, umdr_size(msg)) == MDR_FAIL) {
 		xlog_strerror(LOG_ERR, errno,
-		    "%s: pmdr_pack_mdr_finish", __func__);
-		return -1;
-	}
-	if (pmdr_pack_finish(m) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno,
-		    "%s: pmdr_pack_finish", __func__);
+		    "%s: pmdr_pack_mdr_begin()", __func__);
 		return -1;
 	}
 
@@ -627,10 +614,10 @@ client_dispatch_msg(void)
 	ptrdiff_t          dq_sz;
 
 	/*
-	 * First send anything from the sendbox if there are any bytes, either
-	 * from the mdrd_bein message fields or the embedded message.
-	 * Then send control messages first, and finally dispatch a new
-	 * client.
+	 * First send anything from the sendbox if there are any bytes left.
+	 * This block will handle the outer message (BEIN) without the
+	 * actual embedded message which is instead directly copied
+	 * from the incoming payload in the next block.
 	 */
 	while (backend_sendbox.offset < backend_sendbox.length) {
 		r = write(backend_wfd,
@@ -666,6 +653,10 @@ client_dispatch_msg(void)
 		backend_sendbox.offset += r;
 	}
 
+	/*
+	 * Send any remaining bytes from in_flight_msg which points directly
+	 * into the client's payload.
+	 */
 	while (backend_sendbox.in_flight_msg != NULL &&
 	    backend_sendbox.msg_offset <
 	    umdr_size(&backend_sendbox.in_flight_msg->msg)) {
@@ -710,6 +701,9 @@ client_dispatch_msg(void)
 		backend_sendbox.in_flight_msg = NULL;
 	}
 
+	/*
+	 * Then send control messages if any.
+	 */
 	dq_sz = dequeue_be_ctrl_msg(backend_sendbox.buf,
 	    backend_sendbox.buf_sz);
 	if (dq_sz == -1) {
@@ -727,6 +721,10 @@ client_dispatch_msg(void)
 	}
 
 	/*
+	/*
+	 * And lastly, dispatch a new message once we've sent already
+	 * in-flight messages.
+	 *
 	 * Clients in the heap are guaranteed to have at least one
 	 * message that is ready to process.
 	 */
@@ -811,11 +809,11 @@ client_dispatch_msg(void)
 	}
 
 	/*
-	 * Note pack_bein() will not actually pack msg, only reserve space
-	 * as the last field. It will then return the count of bytes used
-	 * by only the BEIN fields. We can copy this many bytes from bein
-	 * to the pipe, and then directly copy bytes from msg->msg, thus
-	 * avoiding an extra copy.
+	 * Note pack_bein() will not actually pack 'msg->msg', only reserve
+	 * space as the last field. It will then return the count of bytes used
+	 * by only the BEIN fields. We can copy this many bytes from bein to
+	 * the pipe, and then directly copy bytes from msg->msg, thus avoiding
+	 * an extra copy.
 	 */
 	if ((bein_bytes = pack_bein(&bein, tlsev_id(c->t), tlsev_fd(c->t),
 	    tlsev_peer(c->t), &msg->msg,

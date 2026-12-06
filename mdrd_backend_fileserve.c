@@ -288,6 +288,8 @@ do_sends()
 		 * message header and the byte count.
 		 */
 		chunk_sz = ((pmdr_avail(&pm) - 8) / 4096) * 4096;
+		if (chunk_sz == 0)
+			chunk_sz = pmdr_avail(&pm) - 8;
 		if (pmdr_pack_rsvb_begin(&pm, &rdst, chunk_sz) == MDR_FAIL) {
 			xlog_strerror(LOG_ERR, errno,
 			    "%s: pmdr_pack_rsvb_begin", __func__);

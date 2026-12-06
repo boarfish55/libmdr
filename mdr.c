@@ -752,15 +752,12 @@ pmdr_pack_str(struct pmdr *m, const char *bytes)
 }
 
 ptrdiff_t
-pmdr_pack_mdr_begin(struct pmdr *m, void **dst, uint64_t req_sz)
+pmdr_pack_mdr_reserve(struct pmdr *m, void **dst, uint64_t req_sz)
 {
 	if (m == NULL || dst == NULL) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	if (!mdr_check_next_type(&m->m, MDR_M))
-		return MDR_FAIL;
 
 	if (req_sz < mdr_hdr_size(MDR_FNONE)) {
 		errno = EINVAL;
@@ -777,6 +774,43 @@ pmdr_pack_mdr_begin(struct pmdr *m, void **dst, uint64_t req_sz)
 	}
 
 	if (!mdr_can_fit(&m->m, req_sz))
+		return MDR_FAIL;
+
+	if (!mdr_check_next_type(&m->m, MDR_M))
+		return MDR_FAIL;
+
+	*dst = m->m.pos;
+	m->m.pos += req_sz;
+
+	return mdr_update_size(&m->m);
+}
+
+ptrdiff_t
+pmdr_pack_mdr_begin(struct pmdr *m, void **dst, uint64_t req_sz)
+{
+	if (m == NULL || dst == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (req_sz < mdr_hdr_size(MDR_FNONE)) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	/*
+	 * dst will become invalid if we grow our buffer.
+	 * We cannot support a dst pointer with a dynamic buffer.
+	 */
+	if (m->m.dyn) {
+		errno = ENOTSUP;
+		return MDR_FAIL;
+	}
+
+	if (!mdr_can_fit(&m->m, req_sz))
+		return MDR_FAIL;
+
+	if (!mdr_check_next_type(&m->m, MDR_M))
 		return MDR_FAIL;
 
 	m->m.mdr_req_sz = req_sz;
@@ -1143,11 +1177,11 @@ mdr_pack_rsvb_begin(struct mdr *m, void **dst, uint64_t req_sz)
 		return MDR_FAIL;
 	}
 
-	if (!mdr_check_next_type(m, MDR_B))
-		return MDR_FAIL;
-
 	if (!mdr_can_fit(m, req_sz +
 	    ((req_sz <= 0x7f) ? sizeof(uint8_t) : sizeof(uint64_t))))
+		return MDR_FAIL;
+
+	if (!mdr_check_next_type(m, MDR_B))
 		return MDR_FAIL;
 
 	/*
@@ -2561,6 +2595,7 @@ pmdr_pack_begin(struct pmdr *pm, const struct mdr_spec *spec)
 	m->pos = m->buf + mdr_hdr_size(mdr_features(m));
 	m->spec = spec;
 	m->spec_fld_idx = 0;
+	m->fld_open = 0;
 	m->rsvb_req_sz = 0;
 	m->mdr_req_sz = 0;
 	htobe64buf(m->dcv, spec->dcv);
@@ -2575,7 +2610,8 @@ pmdr_pack_some(struct pmdr *pm, struct pmdr_vec *pvec, size_t pvec_sz)
 	int         i;
 	struct mdr *m;
 
-	if (pm == NULL || (pvec == NULL && pvec_sz > 0)) {
+	if (pm == NULL || pm->m.spec == NULL ||
+	    (pvec == NULL && pvec_sz > 0)) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
@@ -2738,11 +2774,16 @@ pmdr_pack_finish(struct pmdr *pm)
 {
 	struct mdr *m;
 
-	if (pm == NULL) {
+	if (pm == NULL || pm->m.spec == NULL) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
 	m = &pm->m;
+
+	if (m->fld_open) {
+		errno = EBUSY;
+		return MDR_FAIL;
+	}
 
 	if (m->spec_fld_idx < m->spec->field_count) {
 		errno = EAGAIN;
@@ -2896,7 +2937,7 @@ ptrdiff_t
 mdr_buf_from_fd(int fd, void *buf, size_t sz)
 {
 	ptrdiff_t r;
-	size_t    offset = 0;
+	uint64_t  offset = 0;
 again:
 	r = mdr_fill(buf, sz, &offset, &mdr_fill_read, &fd);
 	if (r == -1) {
@@ -2947,7 +2988,7 @@ ptrdiff_t
 mdr_buf_from_BIO(BIO *b, void *buf, size_t sz)
 {
 	ptrdiff_t r;
-	size_t    offset = 0;
+	uint64_t  offset = 0;
 again:
 	r = mdr_fill(buf, sz, &offset, &mdr_fill_read_BIO, b);
 	if (r == -1) {

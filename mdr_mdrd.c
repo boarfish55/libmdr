@@ -231,10 +231,10 @@ mdrd_unpack_bein(struct umdr *m, uint64_t *id, int *fd, struct sockaddr *peer,
 	peer_addr = uv[2].v.b.bytes;
 	peer_addr_sz = uv[2].v.b.sz;
 	port = uv[3].v.u16;
+	p = uv[4].v.b.bytes;
+	cert_len = uv[4].v.b.sz;
 	if (msg != NULL)
-		umdr_copy(msg, &uv[4].v.m);
-	p = uv[5].v.b.bytes;
-	cert_len = uv[5].v.b.sz;
+		umdr_copy(msg, &uv[5].v.m);
 
 	if (peer != NULL && slen != NULL) {
 		if (peer_addr_sz == 16) {
@@ -442,10 +442,14 @@ mdrd_beout_begin(const struct mdrd_besession *sess, uint32_t beout_flags,
 		return MDR_FAIL;
 	}
 
+	if (sess->be->out_finalized) {
+		errno = EBUSY;
+		return MDR_FAIL;
+	}
 	/*
-	 * As long as the offset is zero, we can just overwrite
-	 * and prepare a new message. When it's above zero it means
-	 * it's already in-flight and we have to finish sending it.
+	 * As long as the offset is zero and the message is not finalized, we
+	 * can just overwrite and prepare a new message. When it's above zero
+	 * it means it's already in-flight and we have to finish sending it.
 	 */
 	if (mdrd_beout_abort(sess) == MDR_FAIL)
 		return MDR_FAIL;
@@ -466,7 +470,7 @@ mdrd_beout_begin(const struct mdrd_besession *sess, uint32_t beout_flags,
 	if (pmdr_pack_some(&sess->be->pm, sess->be->pv, 3) == MDR_FAIL)
 		return MDR_FAIL;
 
-	dsz = pmdr_avail(&sess->be->pm);
+	dsz = MIN(pmdr_avail(&sess->be->pm), sess->be->max_backend_msg_size);
 
 	if (pmdr_pack_mdr_begin(&sess->be->pm, msg_dst, dsz) == MDR_FAIL)
 		return MDR_FAIL;

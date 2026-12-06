@@ -388,6 +388,7 @@ ptrdiff_t      pmdr_pack_i64(struct pmdr *, int64_t);
 ptrdiff_t      pmdr_pack_f32(struct pmdr *, float);
 ptrdiff_t      pmdr_pack_f64(struct pmdr *, double);
 ptrdiff_t      pmdr_pack_str(struct pmdr *, const char *);
+ptrdiff_t      pmdr_pack_mdr_reserve(struct pmdr *, void **, uint64_t);
 ptrdiff_t      pmdr_pack_mdr_begin(struct pmdr *, void **, uint64_t);
 ptrdiff_t      pmdr_pack_mdr_finish(struct pmdr *);
 ptrdiff_t      pmdr_pack_array(struct pmdr *, uint8_t, int32_t, void *);
