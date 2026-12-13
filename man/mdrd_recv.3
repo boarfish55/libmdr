@@ -100,6 +100,34 @@ when mdrd reports the client has gone, when the backend replies with
 .Dv MDRD_BEOUT_FCLOSE ,
 or when the backend frees them with
 .Fn mdrd_purge_all_sessions .
+.Ss Concurrency
+Each mdrd prefork process spawns one backend, and every client served
+by that prefork shares it.
+mdrd writes client messages to the backend one at a time, whole and in
+the order it dispatches them, so messages from different clients are
+interleaved on the backend's standard input.
+mdrd does not wait for a reply before forwarding the next message:
+replies may come later, out of order, or not at all, and a backend may
+interleave replies to several sessions.
+.Pp
+The backend is the only consumer of that stream, so a backend that
+blocks while handling one message stalls every client of its prefork.
+Once the pipe fills, mdrd stops forwarding, the clients' receive queues
+fill up to
+.Cm max_recv_queue_size ,
+and reads from the clients are suspended.
+A backend with slow work, such as a large transfer or a call to another
+service, should split it into steps and keep calling
+.Fn mdrd_recv
+between them, or hand it off to another process or thread.
+.Pp
+Each reply must be one complete mdr message no larger than
+.Ev MDRD_MAX_BACKEND_MSG_SIZE ,
+written without interleaving with another reply; the
+.Fn mdrd_beout_*
+functions take care of this.
+A reply that cannot be parsed, or the backend exiting, makes mdrd
+disconnect every client of the prefork.
 .Ss Initialization
 .Fn mdrd_backend_init
 prepares
@@ -235,8 +263,10 @@ which suits a backend that polls
 .Fa in_fd
 itself.
 .Ss Replying
-Each client message gets at most one reply, and only one reply can be
-buffered at a time.
+Replies are not tied one-to-one to client messages: a backend may
+answer a message with several replies, as when streaming a file, or
+with none.
+Only one reply can be buffered at a time.
 The reply is built in place in the backend's output buffer:
 .Bl -enum
 .It
