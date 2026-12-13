@@ -17,7 +17,6 @@ mkdir -p testdata
 basedir=`realpath testdata`
 server_basedir="$basedir/server"
 client_basedir="$basedir/client"
-cnf=`realpath openssl.cnf`
 if [ -z "$MDRD" ]; then
 	MDRD=$(realpath mdrd)
 fi
