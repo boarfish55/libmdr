@@ -1507,7 +1507,7 @@ mdr_print(FILE *out, const struct mdr *m)
 	struct umdr_vec uv[n];
 	struct umdr     um;
 
-	if (umdr_init(&um, m->buf, mdr_size(m), MDR_FALL) == MDR_FAIL) {
+	if (umdr_init(&um, m->buf, m->buf_sz, MDR_FALL) == MDR_FAIL) {
 		warn("umdr_init");
 		return MDR_FAIL;
 	}

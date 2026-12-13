@@ -277,37 +277,6 @@ gen_flagged(void)
 	emit("flagged", pmdr_buf(&pm), pmdr_size(&pm));
 }
 
-/*
- * Message with tail bytes: arbitrary content appended after the structured
- * payload and NOT counted in pmdr_size(). Exercises the MDR_FTAILBYTES path
- * in umdr_init/umdr_print. The tail content is written after the structured
- * buffer to form a complete on-wire message.
- */
-static void
-gen_tailbytes(void)
-{
-	char        buf[256];
-	char        msg[512];
-	struct pmdr pm;
-	uint64_t    hdrsz;
-	const char  tail[] = "TAILBYTES-arbitrary-trailing-content";
-	size_t      tlen = sizeof(tail) - 1;
-
-	if (pmdr_init(&pm, buf, sizeof(buf), MDR_FTAILBYTES) == MDR_FAIL)
-		err(1, "pmdr_init tailbytes");
-	if (pmdr_pack(&pm, mdr_msg_ping, NULL, 0) == MDR_FAIL)
-		err(1, "pmdr_pack tailbytes");
-	if (pmdr_add_tail_bytes(&pm, tlen) == MDR_FAIL)
-		err(1, "pmdr_add_tail_bytes");
-
-	hdrsz = pmdr_size(&pm);
-	if (hdrsz + tlen > sizeof(msg))
-		errx(1, "tailbytes seed too large");
-	memcpy(msg, pmdr_buf(&pm), hdrsz);
-	memcpy(msg + hdrsz, tail, tlen);
-	emit("tailbytes", msg, hdrsz + tlen);
-}
-
 int
 main(int argc, char **argv)
 {
@@ -324,6 +293,5 @@ main(int argc, char **argv)
 	gen_rseq();
 	gen_rseq_wide();
 	gen_flagged();
-	gen_tailbytes();
 	return 0;
 }

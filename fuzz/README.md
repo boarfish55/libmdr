@@ -8,10 +8,11 @@ with ASan + UBSan doing the actual bug detection.
 
 ## Targets
 
-- **`fuzz_umdr_print`** — spec-free. `umdr_init()` then `umdr_print()`, which
-  walks the whole self-describing structure generically (scalars, strings,
-  byte blobs, nested messages, every array kind, repeated sequences).
-  Broadest coverage, no schema needed.
+- **`fuzz_umdr_print`** — `umdr_init()` then `umdr_print()`. `mdr_print()`
+  looks the input's DCV up in the registry (the same specs the unpack
+  harness loads) and renders it through that spec; an unknown DCV only gets
+  a hex dump. Covers the lookup and rendering paths, including truncated
+  messages that `umdr_init()` accepts.
 - **`fuzz_umdr_unpack`** — typed. Applies every spec in `fuzz_all_specs[]`
   to the input (`umdr_unpack` does not check dcv against the spec, so any
   spec goes against any bytes), then walks the result through the public
