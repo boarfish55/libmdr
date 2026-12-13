@@ -150,6 +150,8 @@ backend_gid = $uid
 backend_promises = "stdio rpath wpath cpath flock error"
 backend_unveils = [
 	"x=$(realpath mdrd_backend_fileserve)"
+	"r=$basedir/ca/root.pem"
+	"r=$basedir/ca/root.crl"
 	"rwc=$server_basedir"
 ]
 EOF
@@ -193,7 +195,7 @@ done
 # sizes that don't divide evenly.
 echo "* running PUT/GET round trips of varying sizes on mdrfserve"
 for sz in 0 1 127 128 12288 12289 16356 16357 16384 100001 3000007; do
-	head -c $sz /dev/urandom > "sz-${sz}"
+	dd if=/dev/urandom of="sz-${sz}" bs=1 count=$sz
 	$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
 		"sz-${sz}" "localhost:sz-${sz}"
 	cmp "sz-${sz}" "$server_basedir/sz-${sz}"
