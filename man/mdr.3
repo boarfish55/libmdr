@@ -800,6 +800,18 @@ Useful when routing messages by domain alone.
 Pretty-print a message to the given
 .Vt FILE * .
 Intended for debugging.
+Fields are rendered through the spec registered for the message's
+.Sy DCV ;
+without one, the payload is shown as a hex dump.
+Return 0 on success.
+If the payload cannot be decoded against its spec, for instance because
+the message is truncated, the header has already been written when they
+return \-1 with
+.Va errno
+set by
+.Fn umdr_init
+or
+.Fn umdr_unpack .
 .El
 .Sh READING FROM STREAMS
 Messages on the wire may arrive in fragments.

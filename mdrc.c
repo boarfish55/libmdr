@@ -416,7 +416,8 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 		if (i > 0)
 			printf("\n");
 		printf("Sent:\n");
-		pmdr_print(stdout, m);
+		if (pmdr_print(stdout, m) == MDR_FAIL)
+			warn("pmdr_print");
 
 		if (delay == 0) {
 			if ((r = BIO_write(b, pmdr_buf(m), pmdr_size(m))) == -1)
@@ -472,7 +473,8 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 				err(1, "realloc");
 		}
 		printf("Received:\n");
-		umdr_print(stdout, &reply);
+		if (umdr_print(stdout, &reply) == MDR_FAIL)
+			warn("umdr_print");
 		free(buf);
 		printf("\n");
 	}
@@ -528,7 +530,8 @@ do_stdin()
 			buf_sz = umdr_size(&reply);
 		}
 		printf("\nReceived:\n");
-		umdr_print(stdout, &reply);
+		if (umdr_print(stdout, &reply) == MDR_FAIL)
+			warn("umdr_print");
 		free(buf);
 	}
 }
@@ -545,7 +548,8 @@ do_stdout(struct pmdr *m)
 		if (i > 0)
 			printf("\n");
 		fprintf(stderr, "Sent:\n");
-		pmdr_print(stderr, m);
+		if (pmdr_print(stderr, m) == MDR_FAIL)
+			warn("pmdr_print");
 
 		if ((r = write(1, pmdr_buf(m), pmdr_size(m))) == -1)
 			err(1, "write");
@@ -704,7 +708,8 @@ main(int argc, char **argv)
 		err(1, "pmdr_pack");
 
 	if (target == NULL) {
-		pmdr_print(stdout, &m);
+		if (pmdr_print(stdout, &m) == MDR_FAIL)
+			warn("pmdr_print");
 		pmdr_free(&m);
 		mdr_clear_specs();
 		return 0;

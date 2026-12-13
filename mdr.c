@@ -1507,14 +1507,9 @@ mdr_print(FILE *out, const struct mdr *m)
 	struct umdr_vec uv[n];
 	struct umdr     um;
 
-	if (umdr_init(&um, m->buf, m->buf_sz, MDR_FALL) == MDR_FAIL) {
-		warn("umdr_init");
+	if (umdr_init(&um, m->buf, m->buf_sz, MDR_FALL) == MDR_FAIL ||
+	    umdr_unpack(&um, spec, uv, n) == MDR_FAIL)
 		return MDR_FAIL;
-	}
-	if (umdr_unpack(&um, spec, uv, n) == MDR_FAIL) {
-		warn("umdr_unpack");
-		return MDR_FAIL;
-	}
 
 
 	/*
