@@ -100,17 +100,17 @@ Back-end responses delivered to clients.
 .It Va client_holds
 Times a client's reads were paused because its queued not-yet-forwarded
 bytes exceeded
-.Sy max_queued_bytes ,
+.Sy max_recv_queue_size ,
 applying back-pressure to the client's incoming direction.
 .It Va client_unholds
 Times such a hold was released after the queue drained back below half
 of
-.Sy max_queued_bytes .
+.Sy max_recv_queue_size .
 .It Va backend_backoffs
 Times the back-end was told to stop sending for a client
 .Pq an Sy MDR_DCV_MDRD_BEBACKOFF No message
 because that client's outgoing buffer exceeded
-.Sy max_queued_bytes .
+.Sy max_send_queue_size .
 .It Va backend_resumes
 Times the back-end was told it could resume
 .Pq an Sy MDR_DCV_MDRD_BERESUME No message

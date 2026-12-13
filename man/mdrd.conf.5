@@ -113,28 +113,31 @@ see the sample configuration for guidance.
 Per-prefork cap on concurrent TLS sessions.
 .It Sy max_conn_per_ip
 Per-prefork cap on concurrent connections from a single peer address.
-.It Sy max_queued_bytes
-Per-client cap, in bytes, applied separately to each direction of
-buffering.
-Inbound, when the decrypted messages queued for dispatch to the
-back-end exceed the cap, reads from the client are suspended so that
-TCP back-pressure builds toward the peer; they resume once the queue
-drains below half the cap.
-Outbound, when the bytes buffered for a slow-reading client exceed the
-cap, the back-end is asked to stop responding for that session and
-notified again once the buffer drains; see
+.It Sy max_recv_queue_size
+Per-client cap, in bytes, on decrypted messages queued for dispatch to
+the back-end.
+Past the cap, reads from the client are suspended so that TCP
+back-pressure builds toward the peer; they resume once the queue drains
+below half the cap.
+Must be at least twice
+.Sy max_client_msg_size .
+.It Sy max_send_queue_size
+Per-client cap, in bytes, on output buffered for a slow-reading client.
+Past the cap, the back-end is asked to stop responding for that session
+and notified again once the buffer has drained; see
 .Xr mdrd_recv 3 .
-Honoring the outbound cap is cooperative:
+Honoring this is cooperative:
 .Nm mdrd
 does not enforce it, so a back-end that keeps responding past the
 request will grow this buffer past the cap.
 Must be at least twice
-.Sy max_payload_size .
+.Sy max_backend_msg_size .
+.Pp
 Assuming back-ends honor the outbound request, worst-case buffer memory
 for client traffic in a prefork process is roughly
 .Sy max_clients
-\(mu 2 \(mu
-.Sy max_queued_bytes .
+\(mu
+.Pq Sy max_recv_queue_size No + Sy max_send_queue_size .
 .It Sy socket_timeout_min , Sy socket_timeout_max
 Bounds in seconds on the per-connection idle timeout.
 The effective timeout scales linearly between these two values as the
@@ -142,12 +145,28 @@ listener fills up: at full load, idle clients are reaped after
 .Sy socket_timeout_min
 seconds; at low load, after
 .Sy socket_timeout_max .
+.It Sy socket_nodelay
+If true, sets
+.Dv TCP_NODELAY
+on each client socket, so the tail of a reply spanning several TCP
+segments is sent right away instead of waiting up to the client's
+delayed-ACK timeout, commonly 40ms.
+Since replies are written as whole TLS records, leaving Nagle's
+algorithm on saves little.
+Defaults to true.
 .It Sy use_rcv_lowat
 If true, the listener manages
 .Dv SO_RCVLOWAT
 on each client socket to avoid waking the event loop on partial TLS
 records.
-Recommended.
+Defaults to true, except on
+.Ox
+where it defaults to false: a kernel bug can stall a connection whose
+low watermark is close to its receive buffer size, which is the case
+with the default 16 KiB TCP receive buffer.
+To enable it there, also set
+.Sy rcvbuf ;
+mdrd then raises it to at least 32 KiB.
 .It Sy so_debug
 .Pq OpenBSD only
 Sets
@@ -162,14 +181,27 @@ A value of 0 leaves the operating system to auto-tune.
 .El
 .Sh MESSAGES
 .Bl -tag -width Ds
-.It Sy max_payload_size
-Upper bound, in bytes, on a single client message.
-TLS records are normally at most 16 KiB; values larger than that come at
-the cost of stack and per-connection memory.
-On
-.Ox
-the pipe between mdrd and the back-end is 16 KiB, so payloads above
-that size will require a blocking write to the back-end pipe.
+.It Sy max_client_msg_size
+Upper bound, in bytes and including the mdr header, on a single client
+message.
+Larger messages are rejected.
+TLS records carry at most 16 KiB; values larger than that come at the
+cost of per-connection memory.
+Defaults to 16384.
+.It Sy max_backend_msg_size
+Upper bound, in bytes and including the mdr header, on a single reply
+from the back-end to a client.
+Must be at least 512.
+Defaults to 16384.
+.Pp
+Both limits, along with
+.Sy max_cert_size ,
+are passed to the back-end in the environment; see
+.Xr mdrd_recv 3 .
+Clients must not send messages larger than
+.Sy max_client_msg_size ,
+and must be able to receive messages of
+.Sy max_backend_msg_size .
 .It Sy max_cert_size
 Upper bound, in bytes, on the DER encoding of a single client leaf
 certificate, that being the form forwarded to the back-end.

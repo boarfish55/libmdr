@@ -16,7 +16,7 @@
 #include "mdrd_client.h"
 
 extern struct mdrd_conf         mdrd_conf;
-extern int                      backend_wfd;
+extern struct tlsev_fd          backend_writer;
 extern pid_t                    backend_pid;
 extern struct tlsev_listener    listener;
 extern struct listener_counters listener_counters;
@@ -196,6 +196,14 @@ enqueue_be_ctrl_msg(struct pmdr *pm)
 		}
 	}
 
+	/*
+	 * Poll TLSEV_WRITE on backend_writer so we send errors
+	 * immediately without having to wait for a poll sleep task.
+	 */
+	backend_writer.evfilter |= TLSEV_WRITE;
+	if (tlsev_fd_set(&listener, &backend_writer) == -1)
+		return -1;
+
 	return 0;
 }
 
@@ -359,7 +367,7 @@ pack_bein(struct pmdr *m, uint64_t id, int fd, struct sockaddr_in6 *peer,
 
 	pmdr_init(m, backend_sendbox.buf, backend_sendbox.buf_sz, MDR_FNONE);
 	if (pmdr_pack_begin(m, mdr_msg_mdrd_bein) == MDR_FAIL) {
-		xlog_strerror(LOG_ERR, errno, "%s: mdr_pack_begin", __func__);
+		xlog_strerror(LOG_ERR, errno, "%s: pmdr_pack_begin", __func__);
 		return -1;
 	}
 	pv[0].type = MDR_U64;
@@ -396,7 +404,7 @@ pack_bein(struct pmdr *m, uint64_t id, int fd, struct sockaddr_in6 *peer,
 	 */
 	if (pmdr_pack_mdr_reserve(m, &msgdst, umdr_size(msg)) == MDR_FAIL) {
 		xlog_strerror(LOG_ERR, errno,
-		    "%s: pmdr_pack_mdr_begin()", __func__);
+		    "%s: pmdr_pack_mdr_reserve()", __func__);
 		return -1;
 	}
 
@@ -620,14 +628,19 @@ client_dispatch_msg(void)
 	 * from the incoming payload in the next block.
 	 */
 	while (backend_sendbox.offset < backend_sendbox.length) {
-		r = write(backend_wfd,
+		r = write(backend_writer.fd,
 		    backend_sendbox.buf + backend_sendbox.offset,
 		    backend_sendbox.length - backend_sendbox.offset);
 		if (r == -1) {
 			if (errno == EINTR)
 				continue;
-			if (errno == EWOULDBLOCK)
+			if (errno == EWOULDBLOCK) {
+				backend_writer.evfilter |= TLSEV_WRITE;
+				if (tlsev_fd_set(&listener,
+				    &backend_writer) == -1)
+					return -1;
 				return 0;
+			}
 
 			xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
 			if (backend_sendbox.writer_fd == -1)
@@ -660,7 +673,7 @@ client_dispatch_msg(void)
 	while (backend_sendbox.in_flight_msg != NULL &&
 	    backend_sendbox.msg_offset <
 	    umdr_size(&backend_sendbox.in_flight_msg->msg)) {
-		r = write(backend_wfd,
+		r = write(backend_writer.fd,
 		    umdr_buf(&backend_sendbox.in_flight_msg->msg) +
 		    backend_sendbox.msg_offset,
 		    umdr_size(&backend_sendbox.in_flight_msg->msg) -
@@ -668,8 +681,13 @@ client_dispatch_msg(void)
 		if (r == -1) {
 			if (errno == EINTR)
 				continue;
-			if (errno == EWOULDBLOCK)
+			if (errno == EWOULDBLOCK) {
+				backend_writer.evfilter |= TLSEV_WRITE;
+				if (tlsev_fd_set(&listener,
+				    &backend_writer) == -1)
+					return -1;
 				return 0;
+			}
 
 			xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
 			if (backend_sendbox.writer_fd == -1)
@@ -701,6 +719,11 @@ client_dispatch_msg(void)
 		backend_sendbox.in_flight_msg = NULL;
 	}
 
+	/* All bytes sent; don't monitor for writes anymore. */
+	backend_writer.evfilter &= ~TLSEV_WRITE;
+	if (tlsev_fd_set(&listener, &backend_writer) == -1)
+		return -1;
+
 	/*
 	 * Then send control messages if any.
 	 */
@@ -720,7 +743,6 @@ client_dispatch_msg(void)
 		return 1;
 	}
 
-	/*
 	/*
 	 * And lastly, dispatch a new message once we've sent already
 	 * in-flight messages.
@@ -866,7 +888,7 @@ mdrd_fill_read(void *buf, size_t sz, void *args)
  * A message comes from our backend, destined for the remote client.
  */
 int
-backend_msg_in_cb(int fd)
+backend_msg_in_cb(struct tlsev_fd *tfd, uint8_t evtype, void *unused)
 {
 	struct umdr      beout;
 	struct pmdr      reply;
@@ -881,7 +903,7 @@ backend_msg_in_cb(int fd)
 	    mdr_msg_error->vec_size)];
 again:
 	r = mdr_fill(backend_beout_buf, backend_beout_bufsz,
-	    &backend_beout_offset, &mdrd_fill_read, &fd);
+	    &backend_beout_offset, &mdrd_fill_read, &tfd->fd);
 	if (r == -1) {
 		if (errno == EINTR)
 			goto again;

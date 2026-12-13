@@ -10,6 +10,8 @@
 #else
 #include <sys/epoll.h>
 #endif
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <errno.h>
@@ -28,7 +30,7 @@ static int      tlsev_fd_cmp(const void *, const void *);
 static int      tlsev_grow_events_buffer(struct tlsev_listener *);
 static int      bio_pending_x(BIO *);
 #ifndef __linux__
-static int      kq_ev_set(struct tlsev_listener *, int, short, u_short);
+static int      kq_ev_set(struct tlsev_listener *, int, short, u_short, void *);
 #endif
 static long     tlsev_bio_read_cb(BIO *, int, const char *, size_t, int,
                     long, int, size_t *);
@@ -42,6 +44,8 @@ static int      tlsev_new_client(struct tlsev_listener *, int,
                     struct sockaddr *, socklen_t);
 static int      tlsev_ev_read(struct tlsev_listener *, struct tlsev *);
 static int      tlsev_ev_write(struct tlsev_listener *, struct tlsev *);
+static int      tlsev_accept(struct tlsev_fd *, uint8_t, void *);
+static int      tlsev_do_bytes(struct tlsev_fd *, uint8_t, void *);
 
 static struct tlsev_peer *tlsev_peer_tree_find(struct tlsev_listener *,
                               struct sockaddr *);
@@ -80,7 +84,7 @@ RB_GENERATE(tlsev_peer_tree, tlsev_peer, entry, tlsev_peer_tree_cmp);
 static int
 tlsev_fd_cmp(const void *k1, const void *k2)
 {
-	return ((struct tlsev *)k1)->fd - ((struct tlsev *)k2)->fd;
+	return ((struct tlsev *)k1)->tfd.fd - ((struct tlsev *)k2)->tfd.fd;
 }
 
 static int
@@ -121,7 +125,8 @@ bio_pending_x(BIO *b)
 
 #ifndef __linux__
 static int
-kq_ev_set(struct tlsev_listener *l, int fd, short filter, u_short flags)
+kq_ev_set(struct tlsev_listener *l, int fd, short filter, u_short flags,
+    void *udata)
 {
 	void *tmp;
 	int   new_max;
@@ -138,7 +143,7 @@ kq_ev_set(struct tlsev_listener *l, int fd, short filter, u_short flags)
 		l->max_ch = new_max;
 	}
 
-	EV_SET(&l->ch[l->chn++], fd, filter, flags, 0, 0, 0);
+	EV_SET(&l->ch[l->chn++], fd, filter, flags, 0, 0, udata);
 	return 0;
 }
 #endif
@@ -157,7 +162,7 @@ tlsev_bio_read_cb(BIO *b, int oper, const char *data, size_t len, int argi,
 	if (t != NULL) {
 		xlog(LOG_DEBUG, NULL,
 		    "%s: %zu/%zu bytes read/requested on fd %d",
-		    __func__, *read_bytes, len, t->fd);
+		    __func__, *read_bytes, len, t->tfd.fd);
 
 		t->tlswant = (len - *read_bytes < 1)
 		    ? 1
@@ -190,6 +195,7 @@ tlsev_create(struct tlsev_listener *l, int fd, SSL_CTX *ctx,
 {
 	struct tlsev      *t = NULL;
 	struct tlsev_peer *p = NULL;
+	int                nodelay = (l->socket_nodelay) ? 1 : 0;
 
 	if ((p = tlsev_peer_tree_find(l, peer)) != NULL) {
 		if (p->count >= l->max_conn_per_ip) {
@@ -206,6 +212,12 @@ tlsev_create(struct tlsev_listener *l, int fd, SSL_CTX *ctx,
 		goto fail;
 	}
 
+	if (nodelay && setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+	    &nodelay, sizeof(nodelay)) == -1) {
+		XERRF(e, XLOG_ERRNO, errno, "setsockopt");
+		goto fail;
+	}
+
 	if ((t = malloc(sizeof(struct tlsev))) == NULL) {
 		XERRF(e, XLOG_ERRNO, errno, "malloc");
 		goto fail;
@@ -213,7 +225,7 @@ tlsev_create(struct tlsev_listener *l, int fd, SSL_CTX *ctx,
 
 	bzero(t, sizeof(struct tlsev));
 	t->id = l->next_id++;
-	t->fd = fd;
+	t->tfd.fd = fd;
 	t->listener = l;
 	bzero(&t->peer_addr, sizeof(t->peer_addr));
 	memcpy(&t->peer_addr, peer, peerlen);
@@ -296,13 +308,16 @@ tlsev_close(struct tlsev *t)
 	int                r;
 	struct tlsev_peer *p;
 
-	if (t->listener->client_cb_data_free != NULL &&
-	    t->client_cb_data != NULL) {
-		t->listener->client_cb_data_free(t, t->client_cb_data);
-		t->client_cb_data = NULL;
-	}
+	if (t->closed)
+		return 0;
 
-	if ((struct tlsev *)idxdllist_removek(&t->listener->tlsev_store, t) != t)
+	/*
+	 * Remove from store and lookup tree, close fd. But free'ing needs
+	 * to wait until we have received all polling events, at the end of
+	 * the polling cycle.
+	 */
+	if ((struct tlsev *)idxdllist_removek(&t->listener->tlsev_store,
+	    t) != t)
 		abort();
 
 	if ((p = tlsev_peer_tree_find(t->listener,
@@ -313,20 +328,31 @@ tlsev_close(struct tlsev *t)
 		}
 	} else {
 		xlog(LOG_ERR, NULL, "tlsev_close: could not find peer "
-		    "in tlsev_peer_tree for fd %d", t->fd);
+		    "in tlsev_peer_tree for fd %d", t->tfd.fd);
 	}
-
-	xlog(LOG_DEBUG, NULL, "closing fd %d", t->fd);
+	xlog(LOG_DEBUG, NULL, "closing fd %d", t->tfd.fd);
+	if (t->listener->client_cb_data_free != NULL &&
+	    t->client_cb_data != NULL) {
+		t->listener->client_cb_data_free(t, t->client_cb_data);
+		t->client_cb_data = NULL;
+	}
+	if ((r = close(t->tfd.fd)) == -1)
+		xlog_strerror(LOG_ERR, errno, "close: %d", t->tfd.fd);
 	t->listener->active_clients--;
-	if ((r = close(t->fd)) == -1)
-		xlog_strerror(LOG_ERR, errno, "close: %d", t->fd);
+	t->closed = 1;
+	TAILQ_INSERT_TAIL(&t->listener->closed, t, closed_entry);
+	return r;
+}
+
+static void
+tlsev_free(struct tlsev *t)
+{
 	if (t->retry_buf != NULL)
 		free(t->retry_buf);
 	if (t->peer_cert != NULL)
 		X509_free(t->peer_cert);
 	SSL_free(t->ssl);
 	free(t);
-	return r;
 }
 
 static int
@@ -343,10 +369,10 @@ tlsev_in(struct tlsev_listener *l, struct tlsev *t, struct xerr *e)
 	clock_gettime(CLOCK_MONOTONIC, &t->last_used_at);
 	if (idxdllist_move_head(&l->tlsev_store, t) == NULL)
 		xlog(LOG_ERR, NULL, "%s: idxdllist_move_head: returned NULL "
-		    "for fd %d", __func__, t->fd);
+		    "for fd %d", __func__, t->tfd.fd);
 
 again:
-	if ((r = read(t->fd, buf, sizeof(buf))) == -1) {
+	if ((r = read(t->tfd.fd, buf, sizeof(buf))) == -1) {
 		if (errno == EINTR)
 			goto again;
 		return XERRF(e, XLOG_ERRNO, errno, "read");
@@ -355,7 +381,7 @@ again:
 
 	l->counters.raw_bytes_in += r;
 	xlog(LOG_DEBUG, NULL, "%s: %d bytes read on fd %d",
-	    __func__, r, t->fd);
+	    __func__, r, t->tfd.fd);
 
 	/*
 	 * Writes to a BIO_s_mem will write the entire data or fail on
@@ -447,7 +473,7 @@ tlsev_out(struct tlsev_listener *l, struct tlsev *t, struct xerr *e)
 	clock_gettime(CLOCK_MONOTONIC, &t->last_used_at);
 	if (idxdllist_move_head(&l->tlsev_store, t) == NULL)
 		xlog(LOG_ERR, NULL, "%s: idxdllist_move_head: returned NULL "
-		    "for fd %d", __func__, t->fd);
+		    "for fd %d", __func__, t->tfd.fd);
 
 	/*
 	 * If we had any pending bytes in our retry_buf, try to
@@ -455,7 +481,7 @@ tlsev_out(struct tlsev_listener *l, struct tlsev *t, struct xerr *e)
 	 */
 	if (t->retry_buf != NULL) {
 again:
-		r = write(t->fd, t->retry_buf_pos, t->retry_len);
+		r = write(t->tfd.fd, t->retry_buf_pos, t->retry_len);
 		if (r == -1) {
 			if (errno == EAGAIN)
 				return 0;
@@ -465,7 +491,7 @@ again:
 		}
 
 		xlog(LOG_DEBUG, NULL, "%s: wrote %zd bytes on fd %d",
-		    __func__, r, t->fd);
+		    __func__, r, t->tfd.fd);
 
 		l->counters.raw_bytes_out += r;
 
@@ -505,7 +531,7 @@ again:
 	if (pending == 0)
 		return 0;
 again2:
-	r = write(t->fd, bio_data, pending);
+	r = write(t->tfd.fd, bio_data, pending);
 	if (r == -1) {
 		if (errno == EAGAIN)
 			return 0;
@@ -515,7 +541,7 @@ again2:
 	}
 
 	xlog(LOG_DEBUG, NULL, "%s: wrote %zd bytes on fd %d",
-	    __func__, r, t->fd);
+	    __func__, r, t->tfd.fd);
 
 	l->counters.raw_bytes_out += r;
 
@@ -554,20 +580,23 @@ tlsev_toggle_listen(struct tlsev_listener *l, int on)
 
 #ifdef __linux__
 	for (i = 0; i < l->lsock_len; i++) {
-		bzero(&ev, sizeof(ev));
-		ev.events = (on == 1) ? EPOLLIN|EPOLLEXCLUSIVE : EPOLLIN;
-		ev.data.fd = l->lsock[i];
+		if (on) {
+			bzero(&ev, sizeof(ev));
+			ev.events = EPOLLIN|EPOLLEXCLUSIVE;
+			ev.data.ptr = &l->lsock[i];
+		}
 		if (epoll_ctl(l->epollfd,
-		    (on == 1) ? EPOLL_CTL_ADD : EPOLL_CTL_DEL,
-		    l->lsock[i], &ev) == -1) {
+		    (on) ? EPOLL_CTL_ADD : EPOLL_CTL_DEL,
+		    l->lsock[i].fd,
+		    (on) ? &ev : NULL) == -1) {
 			xlog_strerror(LOG_ERR, errno, "epoll_ctl: lsock");
 			return -1;
 		}
 	}
 #else
 	for (i = 0; i < l->lsock_len; i++)
-		if (kq_ev_set(l, l->lsock[i], EVFILT_READ,
-		    (on == 1) ? EV_ENABLE : EV_DISABLE) == -1) {
+		if (kq_ev_set(l, l->lsock[i].fd, EVFILT_READ,
+		    (on) ? EV_ENABLE : EV_DISABLE, &l->lsock[i]) == -1) {
 			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
 			return -1;
 		}
@@ -579,13 +608,10 @@ static int
 tlsev_new_client(struct tlsev_listener *l, int fd,
     struct sockaddr *peer, socklen_t peerlen)
 {
-#ifdef __linux__
-	struct epoll_event  ev;
-#endif
-	char                hbuf[NI_MAXHOST], sbuf[NI_MAXSERV];
-	struct xerr         e;
-	struct tlsev       *t;
-	struct tlsev_peer  *p;
+	char               hbuf[NI_MAXHOST], sbuf[NI_MAXSERV];
+	struct xerr        e;
+	struct tlsev      *t;
+	struct tlsev_peer *p;
 
 	if (getnameinfo(peer, peerlen, hbuf, sizeof(hbuf),
 	    sbuf, sizeof(sbuf), NI_NUMERICHOST | NI_NUMERICSERV) == 0)
@@ -597,21 +623,15 @@ tlsev_new_client(struct tlsev_listener *l, int fd,
 		xlog(LOG_ERR, &e, "tlsev_create");
 		return -1;
 	}
-	t->poll_reads = 1;
-#ifdef __linux__
-	bzero(&ev, sizeof(ev));
-	ev.events = EPOLLIN;
-	ev.data.fd = fd;
-	if (epoll_ctl(l->epollfd, EPOLL_CTL_ADD, fd, &ev) == -1) {
-		xlog_strerror(LOG_ERR, errno, "epoll_ctl");
+
+	t->tfd.evfilter = TLSEV_READ;
+	t->tfd.cb = &tlsev_do_bytes;
+	t->tfd.args = t;
+	if (tlsev_fd_set(l, &t->tfd) == -1) {
+		xlog_strerror(LOG_ERR, errno, "tlsev_fd_set");
 		goto fail;
 	}
-#else
-	if (kq_ev_set(l, fd, EVFILT_READ, EV_ADD) == -1) {
-		xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-		goto fail;
-	}
-#endif
+
 	l->active_clients++;
 	l->counters.client_accepts++;
 
@@ -642,101 +662,13 @@ fail:
 }
 
 static int
-tlsev_poll_reads(struct tlsev *t, int on)
-{
-#ifdef __linux__
-	struct epoll_event ev;
-#endif
-	if (on) {
-		if (t->poll_reads)
-			return 0;
-#ifdef __linux__
-		ev.data.fd = t->fd;
-		ev.events = (t->poll_writes) ? EPOLLIN|EPOLLOUT : EPOLLIN;
-		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
-		    t->fd, &ev) == -1) {
-			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
-			return -1;
-		}
-#else
-		if (kq_ev_set(t->listener, t->fd, EVFILT_READ, EV_ADD) == -1) {
-			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-			return -1;
-		}
-#endif
-	} else {
-		if (!t->poll_reads)
-			return 0;
-#ifdef __linux__
-		ev.data.fd = t->fd;
-		ev.events = (t->poll_writes) ? EPOLLOUT: 0;
-		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
-		    t->fd, &ev) == -1) {
-			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
-			return -1;
-		}
-#else
-		if (kq_ev_set(t->listener, t->fd, EVFILT_READ,
-		    EV_DELETE) == -1) {
-			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-			return -1;
-		}
-#endif
-	}
-	t->poll_reads = on;
-	return 0;
-}
-
-static int
 tlsev_reads_update(struct tlsev *t)
 {
-	return tlsev_poll_reads(t, !t->reads_paused && !t->held);
-}
-
-static int
-tlsev_poll_writes(struct tlsev *t, int on)
-{
-#ifdef __linux__
-	struct epoll_event ev;
-#endif
-	if (on) {
-		if (t->poll_writes)
-			return 0;
-#ifdef __linux__
-		ev.data.fd = t->fd;
-		ev.events = (t->poll_reads) ? EPOLLIN|EPOLLOUT : EPOLLOUT;
-		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
-		    t->fd, &ev) == -1) {
-			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
-			return -1;
-		}
-#else
-		if (kq_ev_set(t->listener, t->fd, EVFILT_WRITE, EV_ADD) == -1) {
-			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-			return -1;
-		}
-#endif
-	} else {
-		if (!t->poll_writes)
-			return 0;
-#ifdef __linux__
-		ev.data.fd = t->fd;
-		ev.events = (t->poll_reads) ? EPOLLIN: 0;
-		if (epoll_ctl(t->listener->epollfd, EPOLL_CTL_MOD,
-		    t->fd, &ev) == -1) {
-			xlog_strerror(LOG_ERR, errno, "epoll_ctl");
-			return -1;
-		}
-#else
-		if (kq_ev_set(t->listener, t->fd, EVFILT_WRITE,
-		    EV_DELETE) == -1) {
-			xlog_strerror(LOG_ERR, errno, "kq_ev_set");
-			return -1;
-		}
-#endif
-	}
-	t->poll_writes = on;
-	return 0;
+	if (!t->reads_paused && !t->held)
+		t->tfd.evfilter |= TLSEV_READ;
+	else
+		t->tfd.evfilter &= ~TLSEV_READ;
+	return tlsev_fd_set(t->listener, &t->tfd);
 }
 
 static int
@@ -747,11 +679,11 @@ tlsev_ev_read(struct tlsev_listener *l, struct tlsev *t)
 
 	if ((r = tlsev_in(l, t, xerrz(&e))) == -1) {
 		if (xerr_is(&e, XLOG_APP, XLOG_CALLBACK_ERR)) {
-			xlog(LOG_WARNING, &e, "fd=%d", t->fd);
+			xlog(LOG_WARNING, &e, "fd=%d", t->tfd.fd);
 			tlsev_close(t);
 			return -1;
 		} else if (!xerr_is(&e, XLOG_APP, XLOG_EOF)) {
-			xlog(LOG_ERR, &e, "fd=%d", t->fd);
+			xlog(LOG_ERR, &e, "fd=%d", t->tfd.fd);
 			tlsev_close(t);
 			return -1;
 		}
@@ -761,7 +693,7 @@ tlsev_ev_read(struct tlsev_listener *l, struct tlsev *t)
 		 * we have and drain if necessary.
 		 */
 		xlog(LOG_DEBUG, NULL,
-		    "remote is shutting down on fd %d", t->fd);
+		    "remote is shutting down on fd %d", t->tfd.fd);
 	}
 
 	if (t->tlswant != t->rcvlowat) {
@@ -772,26 +704,29 @@ tlsev_ev_read(struct tlsev_listener *l, struct tlsev *t)
 		 */
 		t->rcvlowat = (t->tlswant > (1<<14)) ? 1<<14 : t->tlswant;
 		xlog(LOG_DEBUG, NULL, "%s: updating SO_RCVLOWAT to %d on fd %d",
-		    __func__, t->rcvlowat, t->fd);
-		if (setsockopt(t->fd, SOL_SOCKET, SO_RCVLOWAT,
+		    __func__, t->rcvlowat, t->tfd.fd);
+		if (setsockopt(t->tfd.fd, SOL_SOCKET, SO_RCVLOWAT,
 		    &t->rcvlowat, sizeof(t->rcvlowat)) == -1)
-			xlog_strerror(LOG_ERR, errno, "setsockopt: %d", t->fd);
+			xlog_strerror(LOG_ERR, errno, "setsockopt: %d", t->tfd.fd);
 	}
 
 	/*
 	 * If we processed an SSL handshake in tlsev_in() above, we may
 	 * have bytes to send out, so start polling for write.
 	 */
-	if (tlsev_outbufsz(t) > 0 && tlsev_poll_writes(t, 1) == -1) {
-		tlsev_close(t);
-		return -1;
+	if (tlsev_outbufsz(t) > 0) {
+		t->tfd.evfilter |= TLSEV_WRITE;
+		if (tlsev_fd_set(t->listener, &t->tfd) == -1) {
+			tlsev_close(t);
+			return -1;
+		}
 	}
 
 	if (r == -1) {
 		if (tlsev_outbufsz(t) > 0) {
 			xlog(LOG_DEBUG, NULL, "%s: remote is shutting down "
 			    "but we have %zu bytes to send on fd %d",
-			    __func__, tlsev_outbufsz(t), t->fd);
+			    __func__, tlsev_outbufsz(t), t->tfd.fd);
 			tlsev_drain(t);
 		} else
 			tlsev_close(t);
@@ -805,13 +740,13 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 	struct xerr e;
 
 	if (tlsev_out(l, t, xerrz(&e)) == -1) {
-		xlog(LOG_ERR, &e, "write on fd %d", t->fd);
+		xlog(LOG_ERR, &e, "write on fd %d", t->tfd.fd);
 		tlsev_close(t);
 		return -1;
 	}
 
 	xlog(LOG_DEBUG, NULL, "outbufsz=%zu on fd %d",
-	    tlsev_outbufsz(t), t->fd);
+	    tlsev_outbufsz(t), t->tfd.fd);
 
 	/*
 	 * We have no more bytes to send; consider stopping polling
@@ -824,11 +759,14 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 		}
 
 		xlog(LOG_DEBUG, NULL, "no pending bytes; disabling writes "
-		    "on fd %d", t->fd);
-		if (tlsev_poll_writes(t, 0) == -1) {
+		    "on fd %d", t->tfd.fd);
+
+		t->tfd.evfilter &= ~TLSEV_WRITE;
+		if (tlsev_fd_set(t->listener, &t->tfd) == -1) {
 			tlsev_close(t);
 			return -1;
 		}
+
 		if (t->reads_paused) {
 			/*
 			 * If reads were paused because we had pending data, we
@@ -859,7 +797,7 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 				return -1;
 			}
 			l->counters.read_pauses++;
-			xlog(LOG_DEBUG, NULL, "pausing reads for fd %d", t->fd);
+			xlog(LOG_DEBUG, NULL, "pausing reads for fd %d", t->tfd.fd);
 		}
 		/*
 		 * Return an error so the caller knows not to further process
@@ -900,6 +838,7 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 	l->lsock_len = lsock_len;
 	l->socket_timeout_min = 0;
 	l->socket_timeout_max = 0;
+	l->socket_nodelay = 1;
 	l->next_id = 1;
 	l->client_msg_in_cb = client_msg_in_cb;
 	l->client_cb_data_free = client_cb_data_free;
@@ -910,7 +849,11 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		max_clients = TLSEV_MAX_CLIENTS;
 	l->max_clients = max_clients;
 	l->max_conn_per_ip = TLSEV_DEFAULT_MAX_CONN_PER_IP;
+#ifdef __OpenBSD__
+	l->use_rcv_lowat = 0;
+#else
 	l->use_rcv_lowat = 1;
+#endif
 	l->accepting = 1;
 
 	for (n = 0; n < lsock_len; n++)
@@ -921,10 +864,10 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		return -1;
 
 	RB_INIT(&l->peer_tree);
-	l->lsock = reallocarray(NULL, sizeof(int), l->lsock_len);
+	TAILQ_INIT(&l->closed);
+	l->lsock = reallocarray(NULL, sizeof(struct tlsev_fd), l->lsock_len);
 	if (l->lsock == NULL)
 		return -1;
-	memcpy(l->lsock, lsock, sizeof(int) * l->lsock_len);
 #ifndef __linux__
 	l->max_events = l->max_clients + l->lsock_len;
 	l->max_ch = l->max_events;
@@ -945,8 +888,16 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		free(l->events);
 		return -1;
 	}
-	for (n = 0; n < l->lsock_len; n++)
-		EV_SET(&ch[n], l->lsock[n], EVFILT_READ, EV_ADD, 0, 0, 0);
+	for (n = 0; n < l->lsock_len; n++) {
+		bzero(&l->lsock[n], sizeof(struct tlsev_fd));
+		l->lsock[n].fd = lsock[n];
+		l->lsock[n].evfilter = TLSEV_READ;
+		l->lsock[n].saved_evfilter = TLSEV_READ;
+		l->lsock[n].cb = &tlsev_accept;
+		l->lsock[n].args = l;
+		EV_SET(&ch[n], l->lsock[n].fd, EVFILT_READ, EV_ADD,
+		    0, 0, &l->lsock[n]);
+	}
 	if (kevent(l->kq, ch, l->lsock_len, NULL, 0, NULL) == -1) {
 		free(l->lsock);
 		free(l->ch);
@@ -968,11 +919,18 @@ tlsev_init(struct tlsev_listener *l, int *lsock, size_t lsock_len,
 		return -1;
 	}
 	for (n = 0; n < l->lsock_len; n++) {
+		bzero(&l->lsock[n], sizeof(struct tlsev_fd));
+		l->lsock[n].fd = lsock[n];
+		l->lsock[n].evfilter = TLSEV_READ;
+		l->lsock[n].saved_evfilter = TLSEV_READ;
+		l->lsock[n].cb = &tlsev_accept;
+		l->lsock[n].args = l;
+
 		bzero(&ev, sizeof(ev));
 		ev.events = EPOLLIN|EPOLLEXCLUSIVE;
-		ev.data.fd = l->lsock[n];
+		ev.data.ptr = &l->lsock[n];
 		if (epoll_ctl(l->epollfd, EPOLL_CTL_ADD,
-		    l->lsock[n], &ev) == -1) {
+		    l->lsock[n].fd, &ev) == -1) {
 			free(l->lsock);
 			free(l->events);
 			close(l->epollfd);
@@ -998,6 +956,19 @@ tlsev_set_socket_timeouts(struct tlsev_listener *l, int min, int max)
 
 	l->socket_timeout_min = min;
 	l->socket_timeout_max = max;
+
+	return 0;
+}
+
+int
+tlsev_set_socket_nodelay(struct tlsev_listener *l, int enable)
+{
+	if (l == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	l->socket_nodelay = enable;
 
 	return 0;
 }
@@ -1058,89 +1029,63 @@ tlsev_cb_data(struct tlsev *t)
 	return t->client_cb_data;
 }
 
-void
-tlsev_del_fd_cb(struct tlsev_listener *l, size_t i)
-{
-#ifndef __linux__
-	struct kevent ch;
-#endif
-	int fd;
-
-	/*
-	 * A negative index from the caller wraps to a large size_t and is
-	 * caught here along with any out-of-range value.
-	 */
-	if (l == NULL || i >= l->fd_callbacks_used)
-		return;
-
-	/*
-	 * Deregister the descriptor from the event loop. We do not own it,
-	 * so we never close it; but it must be removed from the poll set,
-	 * otherwise a level-triggered readable descriptor with no callback
-	 * left to drain it would wake the loop on every iteration.
-	 */
-	fd = l->fd_callbacks[i].fd;
-#ifdef __linux__
-	if (epoll_ctl(l->epollfd, EPOLL_CTL_DEL, fd, NULL) == -1)
-		xlog_strerror(LOG_ERR, errno,
-		    "epoll_ctl: EPOLL_CTL_DEL fd %d", fd);
-#else
-	EV_SET(&ch, fd, EVFILT_READ, EV_DELETE, 0, 0, 0);
-	if (kevent(l->kq, &ch, 1, NULL, 0, NULL) == -1)
-		xlog_strerror(LOG_ERR, errno, "kevent: EV_DELETE fd %d", fd);
-#endif
-
-	for (++i; i < l->fd_callbacks_used; i++)
-		memcpy(&l->fd_callbacks[i - 1], &l->fd_callbacks[i],
-		    sizeof(struct tlsev_fd_cb));
-	l->fd_callbacks_used--;
-}
-
 int
-tlsev_add_fd_cb(struct tlsev_listener *l, struct tlsev_fd_cb *fd_cb)
+tlsev_fd_set(struct tlsev_listener *l, struct tlsev_fd *tfd)
 {
 #ifndef __linux__
-	struct kevent       ch;
+	struct kevent       ch[2];
+	int                 n = 0;
 #else
+	int                 op;
 	struct epoll_event  ev;
 #endif
-	void               *tmp;
-
-	if (l == NULL || fd_cb == NULL) {
+	if (l == NULL || tfd == NULL) {
 		errno = EINVAL;
-		return -1;
+		goto fail;
 	}
-
-	if (l->max_events >= INT_MAX - 1) {
-		errno = EOVERFLOW;
-		return -1;
-	}
-
-	if (l->fd_callbacks_used >= l->fd_callbacks_sz) {
-		tmp = reallocarray(l->fd_callbacks,
-		    sizeof(struct tlsev_fd_cb), l->fd_callbacks_sz + 1);
-		if (tmp == NULL)
-			return -1;
-		if (tmp != l->fd_callbacks)
-			l->fd_callbacks = (struct tlsev_fd_cb *)tmp;
-		l->fd_callbacks_sz++;
-	}
-
-	l->fd_callbacks[l->fd_callbacks_used].fd = fd_cb->fd;
-	l->fd_callbacks[l->fd_callbacks_used].cb = fd_cb->cb;
-	l->fd_callbacks_used++;
+	if (tfd->evfilter == tfd->saved_evfilter)
+		return 0;
 #ifndef __linux__
-	EV_SET(&ch, fd_cb->fd, EVFILT_READ, EV_ADD, 0, 0, 0);
-	if (kevent(l->kq, &ch, 1, NULL, 0, NULL) == -1)
-		return -1;
+	if (!(tfd->saved_evfilter & TLSEV_READ) &&
+	    (tfd->evfilter & TLSEV_READ))
+		EV_SET(&ch[n++], tfd->fd, EVFILT_READ, EV_ADD, 0, 0, tfd);
+	else if ((tfd->saved_evfilter & TLSEV_READ) &&
+	    !(tfd->evfilter & TLSEV_READ))
+		EV_SET(&ch[n++], tfd->fd, EVFILT_READ, EV_DELETE, 0, 0, 0);
+
+	if (!(tfd->saved_evfilter & TLSEV_WRITE) &&
+	    (tfd->evfilter & TLSEV_WRITE))
+		EV_SET(&ch[n++], tfd->fd, EVFILT_WRITE, EV_ADD, 0, 0, tfd);
+	else if ((tfd->saved_evfilter & TLSEV_WRITE) &&
+	    !(tfd->evfilter & TLSEV_WRITE))
+		EV_SET(&ch[n++], tfd->fd, EVFILT_WRITE, EV_DELETE, 0, 0, 0);
+
+	if (kevent(l->kq, ch, n, NULL, 0, NULL) == -1)
+		goto fail;
 #else
+	// TODO: validate
 	bzero(&ev, sizeof(ev));
-	ev.events = EPOLLIN;
-	ev.data.fd = fd_cb->fd;
-	if (epoll_ctl(l->epollfd, EPOLL_CTL_ADD, fd_cb->fd, &ev) == -1)
-		return -1;
+	if (tfd->evfilter & TLSEV_READ)
+		ev.events |= EPOLLIN;
+	if (tfd->evfilter & TLSEV_WRITE)
+		ev.events |= EPOLLOUT;
+
+	if (ev.events == 0)
+		op = EPOLL_CTL_DEL;
+	else if (tfd->saved_evfilter)
+		op = EPOLL_CTL_MOD;
+	else
+		op = EPOLL_CTL_ADD;
+
+	ev.data.ptr = tfd;
+	if (epoll_ctl(l->epollfd, op, tfd->fd, &ev) == -1)
+		goto fail;
 #endif
+	tfd->saved_evfilter = tfd->evfilter;
 	return 0;
+fail:
+	tfd->evfilter = tfd->saved_evfilter;
+	return -1;
 }
 
 void
@@ -1150,9 +1095,11 @@ tlsev_destroy(struct tlsev_listener *l)
 
 	while ((t = idxdllist_first(&l->tlsev_store)) != NULL)
 		tlsev_close(t);
+	while ((t = TAILQ_FIRST(&l->closed)) != NULL) {
+		TAILQ_REMOVE(&l->closed, t, closed_entry);
+		tlsev_free(t);
+	}
 
-	if (l->fd_callbacks)
-		free(l->fd_callbacks);
 	if (l->events)
 		free(l->events);
 	if (l->lsock)
@@ -1187,14 +1134,14 @@ tlsev_id(struct tlsev *t)
 int
 tlsev_fd(struct tlsev *t)
 {
-	return t->fd;
+	return t->tfd.fd;
 }
 
 struct tlsev *
 tlsev_get(struct tlsev_listener *l, int fd)
 {
 	struct tlsev key;
-	key.fd = fd;
+	key.tfd.fd = fd;
 	return idxdllist_lookup(&l->tlsev_store, &key);
 }
 
@@ -1212,6 +1159,11 @@ int
 tlsev_reply(struct tlsev *t, const unsigned char *buf, int len)
 {
 	int r;
+
+	if (t->closed) {
+		errno = EBADF;
+		return -1;
+	}
 
 	errno = 0;
 	if ((r = SSL_write(t->ssl, buf, len)) <= 0) {
@@ -1234,20 +1186,24 @@ tlsev_reply(struct tlsev *t, const unsigned char *buf, int len)
 	 * Start polling for write if we previously had no pending writes,
 	 * meaning polling would have been turned off...
 	 */
-	if (tlsev_poll_writes(t, 1) == -1)
+	t->tfd.evfilter |= TLSEV_WRITE;
+	if (tlsev_fd_set(t->listener, &t->tfd) == -1)
 		return -1;
 
 	/*
 	 * Then update wpending with the new amount of raw bytes pending.
 	 */
 	xlog(LOG_DEBUG, NULL, "%s: fd %d outbufsz=%zu", __func__,
-	    t->fd, tlsev_outbufsz(t));
+	    t->tfd.fd, tlsev_outbufsz(t));
 	return tlsev_outbufsz(t);
 }
 
 void
 tlsev_drain(struct tlsev *t)
 {
+	if (t->closed)
+		return;
+
 	t->drain = 1;
 	/*
 	 * With no buffered output, no write event would ever fire to
@@ -1255,9 +1211,12 @@ tlsev_drain(struct tlsev *t)
 	 * picks it up and closes. Closing here directly is not an
 	 * option since callers may still hold references to t.
 	 */
-	if (tlsev_outbufsz(t) == 0 && tlsev_poll_writes(t, 1) == -1)
-		xlog_strerror(LOG_ERR, errno, "%s: fd %d will only close "
-		    "on timeout", __func__, t->fd);
+	if (tlsev_outbufsz(t) == 0) {
+		t->tfd.evfilter |= TLSEV_WRITE;
+		if (tlsev_fd_set(t->listener, &t->tfd) == -1)
+			xlog_strerror(LOG_ERR, errno, "%s: fd %d will only "
+			    "close on timeout", __func__, t->tfd.fd);
+	}
 }
 
 int
@@ -1269,30 +1228,116 @@ tlsev_held(struct tlsev *t)
 int
 tlsev_hold(struct tlsev *t, int on)
 {
+	if (t->closed) {
+		errno = EBADF;
+		return -1;
+	}
 	t->held = on;
 	return tlsev_reads_update(t);
 }
 
 static int
+tlsev_accept(struct tlsev_fd *tfd, uint8_t evtype, void *args)
+{
+	struct sockaddr_in6    peer;
+	socklen_t              peerlen;
+	int                    fd;
+	struct tlsev_listener *l = (struct tlsev_listener *)args;
+
+	peerlen = sizeof(peer);
+again:
+	if ((fd = accept(tfd->fd, (struct sockaddr *)&peer, &peerlen)) == -1) {
+		switch (errno) {
+		case EINTR:
+			goto again;
+		case EWOULDBLOCK:
+			break;
+		case EMFILE:
+			if (l->active_clients < 1)
+				l->max_clients = 1;
+			else
+				l->max_clients = l->active_clients;
+
+			xlog_strerror(LOG_ERR, errno, "fd limit reached; "
+			    "dropping max_clients to %d", l->max_clients);
+
+			l->counters.file_ulimit_hits++;
+			break;
+		case ENFILE:
+			/*
+			 * We use LOG_DEBUG because this
+			 * could be very noisy over syslog.
+			 */
+			xlog_strerror(LOG_DEBUG, errno, "system fd limit "
+			    "reached; active_clients is %d", l->active_clients);
+			l->counters.sys_ulimit_hits++;
+			break;
+		case ECONNABORTED:
+			l->counters.accept_conn_aborted++;
+			break;
+		default:
+			xlog_strerror(LOG_ERR, errno, "accept");
+		}
+		return -1;
+	}
+
+	if (tlsev_new_client(l, fd, (struct sockaddr *)&peer, peerlen) == -1) {
+		close(fd);
+		return -1;
+	}
+
+	return 1;
+}
+
+static int
+tlsev_do_bytes(struct tlsev_fd *tfd, uint8_t evtype, void *args)
+{
+	struct tlsev *t = (struct tlsev *)args;
+
+	if (t->closed)
+		return 1;
+
+	/*
+	 * We process writes before reads to keep our
+	 * buffers small if possible.
+	 */
+	if (evtype & TLSEV_WRITE) {
+		/*
+		 * If tlsev_ev_write() returns -1, either
+		 * there was an issue with the socket or we
+		 * paused reads and should skip them.
+		 */
+		if (tlsev_ev_write(t->listener, t) == -1)
+			return 1;
+	}
+
+	/*
+	 * We check if the tlsev was closed during the write step above.
+	 */
+	if (t->closed)
+		return 1;
+
+	if ((evtype & TLSEV_READ) && !t->held)
+		tlsev_ev_read(t->listener, t);
+
+	return 1;
+}
+
+static int
 tlsev_poll(struct tlsev_listener *l)
 {
-#define TLSEV_NONE   0x00
-#define TLSEV_READ   0x01
-#define TLSEV_WRITE  0x02
 	uint8_t              evtype;
 	int                  nev = 0;
 	time_t               time_diff_ns;
 #ifndef __linux__
 	struct timespec      kev_timeout = {1, 0};
 #endif
-	int                  fd, evfd;
+	struct tlsev_fd     *tfd;
 	int                  n, timeout;
 	size_t               i;
-	struct sockaddr_in6  peer;
-	socklen_t            peerlen;
 	struct tlsev        *t;
 	struct timespec      now;
-	int                  is_listen;
+	int                  status = 0;
 
 	if (!l->accepting && l->active_clients < l->max_clients) {
 		xlog(LOG_NOTICE, NULL, "active_clients=%d; "
@@ -1323,18 +1368,24 @@ tlsev_poll(struct tlsev_listener *l)
 #else
 			xlog_strerror(LOG_ERR, errno, "kevent");
 #endif
-			return -1;
+			status = -1;
+			goto end;
 		}
 		if (l->shutdown_triggered && l->lsock_len > 0) {
 #ifdef __linux__
+			// TODO: only linux needs to stop accepting??
+			// We close them all right after, why do we need
+			// this?
+			// Is it because Linux will raise errors on each
+			// closed descriptor if we don't remove it beforehand?
 			if (l->accepting)
 				tlsev_toggle_listen(l, 0);
 #endif
 			for (i = 0; i < l->lsock_len; i++)
-				close(l->lsock[i]);
+				close(l->lsock[i].fd);
 			l->lsock_len = 0;
 		}
-		return 0;
+		goto end;
 	}
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -1356,7 +1407,7 @@ tlsev_poll(struct tlsev_listener *l)
 				break;
 			l->counters.session_timeouts++;
 			xlog(LOG_NOTICE, NULL, "timeout reached for "
-			    "fd %d after %llds; closing socket", t->fd,
+			    "fd %d after %llds; closing socket", t->tfd.fd,
 			    (long long)(now.tv_sec - t->last_used_at.tv_sec));
 			tlsev_close(t);
 			t = idxdllist_last(&l->tlsev_store);
@@ -1364,149 +1415,60 @@ tlsev_poll(struct tlsev_listener *l)
 	}
 
 	for (n = 0; n < nev; n++) {
-#ifdef __linux__
-		evfd = l->events[n].data.fd;
-#else
-		evfd = l->events[n].ident;
-#endif
-		is_listen = 0;
-		for (i = 0; i < l->lsock_len; i++) {
-			if (evfd == l->lsock[i]) {
-				is_listen = 1;
-				break;
-			}
-		}
-		if (is_listen) {
-			peerlen = sizeof(peer);
-			if ((fd = accept(evfd, (struct sockaddr *)&peer,
-			    &peerlen)) == -1) {
-				if (errno == EINTR)
-					continue;
-
-				if (errno == EWOULDBLOCK) {
-					if (nev == 1) {
-						/*
-						 * Track how many times we
-						 * wake up just for an accept()
-						 * we didn't handle.
-						 */
-						l->counters.wasted_accepts++;
-					}
-					continue;
-				}
-				if (errno == EMFILE) {
-					if (l->active_clients < 1)
-						l->max_clients = 1;
-					else
-						l->max_clients =
-						    l->active_clients;
-					xlog_strerror(LOG_ERR, errno,
-					    "fd limit reached; dropping "
-					    "max_clients to %d",
-					    l->max_clients);
-					l->counters.file_ulimit_hits++;
-					continue;
-				} else if (errno == ENFILE) {
-					/*
-					 * We use LOG_DEBUG because this
-					 * could be very noisy over syslog.
-					 */
-					xlog_strerror(LOG_DEBUG, errno,
-					    "system fd limit reached; "
-					    "active_clients is %d",
-					    l->active_clients);
-					l->counters.sys_ulimit_hits++;
-				} else if (errno == ECONNABORTED) {
-					l->counters.accept_conn_aborted++;
-				} else {
-					xlog_strerror(LOG_ERR, errno, "accept");
-				}
-				continue;
-			}
-
-			if (tlsev_new_client(l, fd, (struct sockaddr *)&peer,
-			    peerlen) == -1)
-				close(fd);
-			continue;
-		}
-
 		evtype = TLSEV_NONE;
 #ifdef __linux__
+		tfd = (struct tlsev_fd *)l->events[n].data.ptr;
 		if (l->events[n].events & EPOLLIN)
 			evtype |= TLSEV_READ;
 		if (l->events[n].events & EPOLLOUT)
 			evtype |= TLSEV_WRITE;
+		/*
+		 * Make sure to run at least one of our handlers on error.
+		 * The handlers will handle cleanup.
+		 */
+		if (l->events[n].events & (EPOLLERR|EPOLLHUP))
+			evtype |= tfd->saved_evfilter;
 #else
+		tfd = (struct tlsev_fd *)l->events[n].udata;
 		if (l->events[n].filter == EVFILT_READ)
 			evtype = TLSEV_READ;
 		else if (l->events[n].filter == EVFILT_WRITE)
 			evtype = TLSEV_WRITE;
 #endif
-		t = tlsev_get(l, evfd);
-		if (t == NULL) {
-			/*
-			 * If the descriptor is not for one of our TLS clients,
-			 * then it is one of our custom handlers. Clean it
-			 * using the apropriate callback.
-			 */
-			for (i = 0; i < l->fd_callbacks_used; i++) {
-				if (l->fd_callbacks[i].fd != evfd)
-					continue;
+		if (tfd == NULL) {
+			xlog(LOG_ERR, NULL, "no data for fd; skipping");
+			continue;
+		}
+		if (tfd->cb == NULL) {
+			xlog(LOG_ERR, NULL, "no callback for fd; skipping");
+			continue;
+		}
 
-				if (l->fd_callbacks[i].cb(evfd) <= 0)
-					tlsev_del_fd_cb(l, i);
-			}
-			continue;
-		}
-#ifdef __linux__
-		if (evtype == TLSEV_NONE &&
-		    (l->events[n].events & (EPOLLERR|EPOLLHUP))) {
-			/*
-			 * Socket died while fully disarmed (held/paused);
-			 * no read or write handler will run to see the
-			 * error, so reap it here.
-			 *
-			 * Nothing to do for kqueue. No event will be generated
-			 * if neither EVFILT_READ/WRITE is set.
-			 */
-			xlog(LOG_DEBUG, NULL, "error/hangup on disarmed fd %d",
-			    t->fd);
-			tlsev_close(t);
-			continue;
-		}
-#endif
-		/*
-		 * We process writes before reads to keep our
-		 * buffers small if possible.
-		 */
-		if (evtype & TLSEV_WRITE) {
-			/*
-			 * If tlsev_ev_write() returns -1, either
-			 * there was an issue with the socket or we
-			 * paused reads and should skip them.
-			 */
-			if (tlsev_ev_write(l, t) == -1)
+		if (tfd->cb(tfd, evtype, tfd->args) <= 0) {
+			if (tfd->cb == &tlsev_accept) {
+				if (errno == EWOULDBLOCK && nev == 1) {
+					/*
+					 * Track how many times we wake up just
+					 * for an accept() we didn't handle.
+					 */
+					l->counters.wasted_accepts++;
+				}
 				continue;
-		}
-
-
-		if (evtype & TLSEV_READ) {
-#ifdef __linux__
-			if (evtype & TLSEV_WRITE) {
-				/*
-				 * If TLSEV_WRITE is set it's possible we closed
-				 * our tlsev since then, so lookup again.
-				 */
-				t = tlsev_get(l, evfd);
-				if (t == NULL)
-					continue;
 			}
-#endif
-			if (!t->held)
-				tlsev_ev_read(l, t);
+			/*
+			 * Stop monitoring a descriptor on callback failure.
+			 */
+			tfd->evfilter = TLSEV_NONE;
+			if (tlsev_fd_set(l, tfd) == -1)
+				xlog_strerror(LOG_ERR, errno, "tlsev_fd_set");
 		}
 	}
-	return 0;
+end:
+	while ((t = TAILQ_FIRST(&l->closed)) != NULL) {
+		TAILQ_REMOVE(&l->closed, t, closed_entry);
+		tlsev_free(t);
+	}
+	return status;
 }
 
 int

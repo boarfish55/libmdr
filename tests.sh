@@ -106,6 +106,7 @@ rcvbuf = 0
 sndbuf = 0
 socket_timeout_min = 3
 socket_timeout_max = 300
+socket_nodelay = true
 max_cert_size = 4096
 dbg_delay_to_backend_seconds = $DBG_DELAY
 
@@ -156,7 +157,7 @@ EOF
 
 ulimit -c unlimited
 cd $server_basedir
-dd if=/dev/zero of=zeroes bs=1k count=100000
+dd if=/dev/urandom of=data bs=1k count=100000
 $MDRD -c $server_basedir/mdrd.conf
 for i in 1 2 3 4 5; do
 	nc -vz localhost 9792 >/dev/null 2>&1 && break
@@ -165,11 +166,39 @@ done
 echo "* mdrd running with pid `cat $server_basedir/mdrd.pid`"
 
 cd $client_basedir
+echo "* running GET on mdrfserve"
 $MDRFSERVE -D 50 -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
-	localhost:zeroes zeroes
-diff zeroes $server_basedir/zeroes
+	localhost:data data
+diff data $server_basedir/data
 
-dd if=/dev/zero of=zeroes2 bs=1k count=10000
+dd if=/dev/urandom of=data2 bs=1k count=10000
+echo "* running PUT on mdrfserve"
 $MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
-	zeroes2 localhost:zeroes2
-diff zeroes2 $server_basedir/zeroes2
+	data2 localhost:data2
+diff data2 $server_basedir/data2
+
+
+echo "* running concurrent GET on mdrfserve"
+for i in 1 2 3 4; do
+	$MDRFSERVE -D 50 -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+		localhost:data "data-${i}" &
+done
+wait
+for i in 1 2 3 4; do
+	diff "data-${i}" $server_basedir/data
+done
+
+# Sizes around framing edges: empty file, the 1-byte vs 8-byte length
+# prefix (127/128), the 12288-byte GET chunk, the 16356-byte maximum PUT
+# chunk (16384 minus a 20-byte header and 8-byte prefix) and multi-chunk
+# sizes that don't divide evenly.
+echo "* running PUT/GET round trips of varying sizes on mdrfserve"
+for sz in 0 1 127 128 12288 12289 16356 16357 16384 100001 3000007; do
+	head -c $sz /dev/urandom > "sz-${sz}"
+	$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+		"sz-${sz}" "localhost:sz-${sz}"
+	cmp "sz-${sz}" "$server_basedir/sz-${sz}"
+	$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+		"localhost:sz-${sz}" "sz-${sz}.back"
+	cmp "sz-${sz}" "sz-${sz}.back"
+done

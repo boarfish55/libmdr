@@ -135,6 +135,7 @@ struct mdrd_conf {
 	uint64_t max_send_queue_size;
 	uint64_t socket_timeout_min;
 	uint64_t socket_timeout_max;
+	int      socket_nodelay;
 	uint64_t max_client_msg_size;
 	uint64_t max_backend_msg_size;
 	uint64_t max_cert_size;
@@ -179,6 +180,7 @@ int mdrd_beout_begin(const struct mdrd_besession *, uint32_t, void **,
         uint64_t *);
 int mdrd_beout_finish(const struct mdrd_besession *);
 int mdrd_beout_abort(const struct mdrd_besession *);
+int mdrd_beout_close(const struct mdrd_besession *);
 
 __END_DECLS
 

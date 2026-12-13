@@ -101,10 +101,12 @@ or
 if no such session exists.
 This is the inverse of
 .Fn tlsev_fd
-and is useful when a callback receives only a file descriptor (for
-example, in
-.Fn tlsev_add_fd_cb )
-and needs to resolve it to a session.
+and is useful when only a file descriptor is known, for example one
+forwarded to a backend process and echoed back in its reply.
+Since descriptors are reused, compare
+.Fn tlsev_id
+on the result with the identifier recorded alongside the descriptor
+before acting on it.
 .Pp
 .Fn tlsev_get_by_ctx
 returns the

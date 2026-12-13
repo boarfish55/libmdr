@@ -37,14 +37,12 @@ a 64-bit domain/code/variant
 identifier,
 .It
 optionally:
-.Sy tail_bytes ,
 .Sy stream_id ,
 .Sy acct_id ,
 .Sy trace_id
 (controlled by the feature bits),
 .It
-a typed structured payload, followed by optional unstructured tail
-bytes.
+a typed structured payload.
 .El
 .Pp
 The
@@ -81,7 +79,6 @@ message; this is what makes
 .Nm
 forward-compatible.
 The currently defined flags are
-.Dv MDR_FTAILBYTES ,
 .Dv MDR_FSTREAMID ,
 .Dv MDR_FACCTID ,
 and
@@ -368,9 +365,14 @@ Unpack handle, used for decoding inbound messages.
 binds a pmdr handle to a caller-owned buffer of
 .Fa size
 bytes with the requested feature flags.
+If the buffer is
+.Dv NULL ,
+the handle allocates its own buffer of
+.Fa size
+bytes plus the header, and grows it as needed while packing.
 .Fn pmdr_free
-releases any resources the handle has allocated outside the buffer
-.Pq currently a no-op for fixed-size buffers .
+releases a buffer the handle allocated; it does nothing for a
+caller-owned buffer.
 .Fn pmdr_pack
 serialises a vector of fields against a registered spec and returns
 the number of bytes written, or
@@ -423,6 +425,137 @@ buffer contents as well.
 This is useful when an unpacked nested message
 .Pq Va uv[i].v.m
 must outlive its parent buffer.
+.Sh STEP-BY-STEP PACKING
+Instead of building a whole
+.Vt struct pmdr_vec
+array, a message can be packed one field at a time.
+This also allows large byte strings and nested messages to be written
+directly into the message buffer, without an intermediate copy.
+.Pp
+.Fn pmdr_pack_begin m spec
+starts a message of
+.Fa spec ,
+discarding anything packed into
+.Fa m
+before.
+Fields are then packed in the order the spec declares them, each call
+checking that the next field has the expected type:
+.Bl -tag -width "pmdr_pack_some m pv n"
+.It Fn pmdr_pack_some m pv n
+Pack the next
+.Fa n
+fields from a
+.Vt struct pmdr_vec
+array, as
+.Fn pmdr_pack
+would.
+.It Fn pmdr_pack_u8 m v No ... Fn pmdr_pack_f64 m v
+Pack one number of the named type:
+.Fn pmdr_pack_u8 ,
+.Fn pmdr_pack_u16 ,
+.Fn pmdr_pack_u32 ,
+.Fn pmdr_pack_u64 ,
+.Fn pmdr_pack_i8 ,
+.Fn pmdr_pack_i16 ,
+.Fn pmdr_pack_i32 ,
+.Fn pmdr_pack_i64 ,
+.Fn pmdr_pack_f32
+and
+.Fn pmdr_pack_f64 .
+.It Fn pmdr_pack_str m s
+Pack a NUL-terminated string.
+.It Fn pmdr_pack_array m type n items
+Pack an array of
+.Fa n
+elements of the given
+.Vt enum mdr_type ,
+one of the array types.
+.It Fn pmdr_pack_rsvb_begin m dst sz
+Reserve room for a byte string of up to
+.Fa sz
+bytes and store its location in
+.Fa *dst .
+The caller writes the bytes there, for example with
+.Xr read 2 ,
+then calls
+.It Fn pmdr_pack_rsvb_finish m actual
+with the number of bytes actually written, at most
+.Fa sz .
+The length prefix size is chosen from
+.Fa sz ,
+so a short final count still uses the prefix reserved for
+.Fa sz .
+.It Fn pmdr_pack_rsvb m dst sz
+Reserve exactly
+.Fa sz
+bytes in one step, as
+.Fn pmdr_pack_rsvb_begin
+followed by
+.Fn pmdr_pack_rsvb_finish
+with the same size.
+.It Fn pmdr_pack_mdr_begin m dst max
+Reserve room for a nested message of up to
+.Fa max
+bytes and store its location in
+.Fa *dst .
+The caller packs or copies one complete message there, then calls
+.It Fn pmdr_pack_mdr_finish m
+which takes the nested message's size from its header.
+.It Fn pmdr_pack_mdr_reserve m dst sz
+Reserve exactly
+.Fa sz
+bytes for a nested message, completing the field at once.
+The caller must fill
+.Fa *dst
+with a message of exactly
+.Fa sz
+bytes before the outer message is used; this lets a large nested
+message be supplied separately, such as with a second
+.Xr write 2 ,
+instead of being copied into the buffer.
+.It Fn pmdr_pack_finish m
+Check that every field was packed and no reservation is left open,
+and write the final message size into the header.
+.El
+.Pp
+The reserve functions hand out pointers into the buffer, so they fail
+with
+.Er ENOTSUP
+on a handle whose buffer the library allocates and may move.
+.Fn pmdr_avail m
+returns how many bytes are left in the buffer, which helps size a
+reservation.
+.Pp
+While a byte string or nested message is open, packing any other field
+fails with
+.Er EBUSY .
+.Fn pmdr_pack_finish
+fails with
+.Er EAGAIN
+if fields remain to be packed.
+After any failure the message must be restarted with
+.Fn pmdr_pack_begin .
+.Pp
+For example, to send a file chunk read straight into the message:
+.Bd -literal -offset indent
+struct pmdr  m;
+void        *dst;
+uint64_t     sz;
+ssize_t      r;
+
+pmdr_init(&m, buf, sizeof(buf), MDR_FNONE);
+pmdr_pack_begin(&m, my_chunk_spec);          /* b:bytes */
+sz = pmdr_avail(&m) - 8;
+pmdr_pack_rsvb_begin(&m, &dst, sz);
+r = read(fd, dst, sz);
+pmdr_pack_rsvb_finish(&m, r);
+pmdr_pack_finish(&m);
+write(sock, pmdr_buf(&m), pmdr_size(&m));
+.Ed
+.Pp
+Error checks are omitted for brevity.
+The 8 bytes held back are the largest length prefix a byte string can
+have.
 .Sh REPEATED SEQUENCES
 A repeated sequence packs a variable number of repetitions of a fixed
 template of fields behind a single block header, instead of repeating
@@ -579,54 +712,44 @@ for (r = 0; r < n / cols; r++) {
 	printf("%u %s\en", id, name);
 }
 .Ed
-.Sh OPTIONAL FIELDS AND TAIL BYTES
+.Sh OPTIONAL HEADER FIELDS
 Some metadata is too situational to warrant a place in every message
 but too common to keep reinventing.
 Header-level features carry that data when their bit is set; readers
 that do not understand a bit reject the message.
-.Bl -tag -width "pmdr_add_tail_bytes"
+.Bl -tag -width "pmdr_set_trace_id m tid"
 .It Fn pmdr_set_stream_id m sid
-Set
-.Dv MDR_FSTREAMID
-and write the 64-bit
+Write the 64-bit
 .Fa sid
 into the header.
 On the read side, retrieve with
 .Fn umdr_stream_id .
 .It Fn pmdr_set_acct_id m aid
-Set
-.Dv MDR_FACCTID
-and write the 64-bit accounting id; retrieve with
+Write the 64-bit accounting id; retrieve with
 .Fn umdr_acct_id .
 .It Fn pmdr_set_trace_id m tid
-Set
-.Dv MDR_FTRACEID
-and write the 128-bit trace id
+Write the 128-bit trace id
 .Pq a Vt union mdr_trace_id ;
 retrieve with
 .Fn umdr_trace_id .
-.It Fn pmdr_add_tail_bytes m n
-Set
-.Dv MDR_FTAILBYTES
-and declare that
-.Fa n
-unstructured bytes follow the typed payload.
-The caller writes those bytes to the buffer at the position returned by
-.Fn pmdr_tell .
-On the read side,
-.Fn umdr_tail_bytes
-returns the number of trailing bytes and writes a pointer to them
-through its
-.Fa dst
-argument.
-Tail bytes are useful for forwarding large payloads (file contents,
-TLS certificate chains) that would inflate the structured part of a
-message.
-They are
-.Em not
-counted in
-.Fn umdr_size .
 .El
+.Pp
+The features a message carries are fixed by the flags given to
+.Fn pmdr_init ,
+which size the header:
+.Dv MDR_FSTREAMID ,
+.Dv MDR_FACCTID
+and
+.Dv MDR_FTRACEID
+respectively.
+The setters fail with
+.Er ENOTSUP
+if the corresponding flag was not given.
+.Fn pmdr_stream_id ,
+.Fn pmdr_acct_id
+and
+.Fn pmdr_trace_id
+read the values back from a pack handle.
 .Sh INSPECTING MESSAGES
 The following accessors work on either pack or unpack handles, without
 touching the underlying buffer:
@@ -638,12 +761,13 @@ The pmdr variant returns a writable pointer; the umdr variant returns
 a read-only pointer.
 .It Fn pmdr_size m
 .It Fn umdr_size m
-Return the on-wire size of the message in bytes, excluding any tail
-bytes.
+Return the on-wire size of the message in bytes.
 .It Fn pmdr_tell m
 .It Fn umdr_tell m
 Return the current cursor offset within the buffer, used during
 incremental fill.
+.It Fn pmdr_avail m
+Return the number of bytes left in the pack buffer after the cursor.
 .It Fn umdr_pending m
 Return the number of bytes still expected to complete the message.
 A value of zero means the message is fully buffered and can be
@@ -660,6 +784,7 @@ triple.
 .It Fn umdr_dcv m
 Return the full 64-bit
 .Sy DCV .
+.It Fn pmdr_dcv_match m dcv mask
 .It Fn umdr_dcv_match m dcv mask
 Convenience predicate: compare the message's
 .Sy DCV
@@ -670,13 +795,6 @@ under
 .Pq one of Dv MDR_MASK_D , MDR_MASK_DC , MDR_MASK_DCV ,
 returning non-zero on match.
 Useful when routing messages by domain alone.
-.It Fn pmdr_tail_bytes m dst
-.It Fn umdr_tail_bytes m dst
-Return the number of trailing bytes and store a pointer to them in
-.Fa *dst .
-Returns zero if the
-.Dv MDR_FTAILBYTES
-feature is not set.
 .It Fn pmdr_print fp m
 .It Fn umdr_print fp m
 Pretty-print a message to the given
@@ -938,22 +1056,6 @@ on the sender side and either looked up via
 or passed directly to
 .Fn umdr_unpack
 on the receiver side.
-.Pp
-The
-.Fn mdr_register_spec ,
-.Fn mdr_register_builtin_specs ,
-.Fn mdr_registry_get
-and
-.Fn mdr_registry_clear
-functions are deprecated wrappers kept for source compatibility.
-.Fn mdr_register_builtin_specs
-is equivalent to
-.Fn mdr_load_specs NULL NULL ,
-and
-.Fn mdr_register_spec
-no longer registers anything: it looks its argument's
-.Sy DCV
-up in the registry.
 .Sh ERRORS
 Functions in
 .Nm

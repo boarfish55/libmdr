@@ -356,7 +356,7 @@ int32_t  umdr_rseq(struct umdr_rseq_h *, struct umdr_vec *, int32_t);
 
 size_t         mdr_hdr_size(uint32_t);
 uint64_t       mdr_mkdcv(uint32_t, uint16_t, uint16_t);
-ptrdiff_t      mdr_fill(void *, size_t, size_t *,
+ptrdiff_t      mdr_fill(void *, size_t, uint64_t *,
                    ssize_t(*)(void *, size_t, void *), void *);
 
 /*

@@ -39,10 +39,10 @@ require_client_cert = false
 #   ~10-20 KiB       OpenSSL session state
 #   up to ~32 KiB    TLS record BIOs (read + write)
 #   up to ~16 KiB    retry_buf when the TCP send buffer is full
-#   max_payload_size client message reassembly buffer
+#   max_client_msg_size  client message reassembly buffer
 #   ~2x max_cert_size  peer certificate (encoded + parsed)
 #
-# Rule of thumb: ~60 KiB + max_payload_size + 2 * max_cert_size per
+# Rule of thumb: ~60 KiB + max_client_msg_size + 2 * max_cert_size per
 # active connection. With the defaults below and max_clients = 10000,
 # expect each prefork to hold on the order of 850 MiB resident at peak,
 # before counting per-socket kernel buffers (see rcvbuf / sndbuf).
@@ -65,8 +65,17 @@ max_send_queue_size = 131072
 
 # When receiving an incomplete TLS record, the SO_RCVLOWAT socket option
 # will be used on the socket to ensure all remaining bytes are buffered
-# before waking on read on that socket.
+# before waking on read on that socket. Defaults to true, except on OpenBSD
+# where a kernel bug can stall connections with the default 16 KiB receive
+# buffer; to enable it there, also set rcvbuf, which mdrd then raises to at
+# least 32 KiB.
 use_rcv_lowat = true
+
+# Set TCP_NODELAY on client sockets so the tail of a reply spanning several
+# TCP segments goes out right away, instead of waiting up to the client's
+# delayed-ACK timeout (commonly 40ms). Replies are written as whole TLS
+# records, so Nagle's algorithm saves little here. Defaults to true.
+socket_nodelay = true
 
 # OpenBSD only; sets the SO_DEBUG option on the listening socket, which
 # is inherited on accept()

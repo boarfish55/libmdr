@@ -865,9 +865,6 @@ pmdr_pack_u8(struct pmdr *m, uint8_t v)
 		return MDR_FAIL;
 	}
 
-	if (!mdr_check_next_type(&m->m, MDR_U8))
-		return MDR_FAIL;
-
 	nv.u8 = v;
 	return mdr_pack_num(&m->m, MDR_U8, nv);
 }
@@ -881,9 +878,6 @@ pmdr_pack_i8(struct pmdr *m, int8_t v)
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	if (!mdr_check_next_type(&m->m, MDR_I8))
-		return MDR_FAIL;
 
 	nv.i8 = v;
 	return mdr_pack_num(&m->m, MDR_I8, nv);
@@ -899,9 +893,6 @@ pmdr_pack_u16(struct pmdr *m, uint16_t v)
 		return MDR_FAIL;
 	}
 
-	if (!mdr_check_next_type(&m->m, MDR_U16))
-		return MDR_FAIL;
-
 	nv.u16 = v;
 	return mdr_pack_num(&m->m, MDR_U16, nv);
 }
@@ -915,9 +906,6 @@ pmdr_pack_i16(struct pmdr *m, int16_t v)
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	if (!mdr_check_next_type(&m->m, MDR_I16))
-		return MDR_FAIL;
 
 	nv.i16 = v;
 	return mdr_pack_num(&m->m, MDR_I16, nv);
@@ -933,9 +921,6 @@ pmdr_pack_u32(struct pmdr *m, uint32_t v)
 		return MDR_FAIL;
 	}
 
-	if (!mdr_check_next_type(&m->m, MDR_U32))
-		return MDR_FAIL;
-
 	nv.u32 = v;
 	return mdr_pack_num(&m->m, MDR_U32, nv);
 }
@@ -949,9 +934,6 @@ pmdr_pack_i32(struct pmdr *m, int32_t v)
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	if (!mdr_check_next_type(&m->m, MDR_I32))
-		return MDR_FAIL;
 
 	nv.i32 = v;
 	return mdr_pack_num(&m->m, MDR_I32, nv);
@@ -967,9 +949,6 @@ pmdr_pack_u64(struct pmdr *m, uint64_t v)
 		return MDR_FAIL;
 	}
 
-	if (!mdr_check_next_type(&m->m, MDR_U64))
-		return MDR_FAIL;
-
 	nv.u64 = v;
 	return mdr_pack_num(&m->m, MDR_U64, nv);
 }
@@ -983,9 +962,6 @@ pmdr_pack_i64(struct pmdr *m, int64_t v)
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	if (!mdr_check_next_type(&m->m, MDR_I64))
-		return MDR_FAIL;
 
 	nv.i64 = v;
 	return mdr_pack_num(&m->m, MDR_I64, nv);
@@ -1001,9 +977,6 @@ pmdr_pack_f32(struct pmdr *m, float v)
 		return MDR_FAIL;
 	}
 
-	if (!mdr_check_next_type(&m->m, MDR_F32))
-		return MDR_FAIL;
-
 	nv.f32 = v;
 	return mdr_pack_num(&m->m, MDR_F32, nv);
 }
@@ -1017,9 +990,6 @@ pmdr_pack_f64(struct pmdr *m, double v)
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	if (!mdr_check_next_type(&m->m, MDR_F64))
-		return MDR_FAIL;
 
 	nv.f64 = v;
 	return mdr_pack_num(&m->m, MDR_F64, nv);
@@ -1391,7 +1361,7 @@ mdr_pack_array(struct mdr *m, uint8_t type, int32_t n, void *a)
 ptrdiff_t
 pmdr_pack_array(struct pmdr *m, uint8_t type, int32_t n, void *a)
 {
-	if (type < MDR_AU8 || type > MDR_AM) {
+	if (m == NULL || type < MDR_AU8 || type > MDR_AM) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}

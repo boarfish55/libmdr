@@ -133,7 +133,7 @@ get(struct mdrd_backend *mdrb)
 		}
 		return;
 	}
-	if (flock(s->fd, LOCK_EX|LOCK_NB) == -1) {
+	if (flock(s->fd, LOCK_SH|LOCK_NB) == -1) {
 		if (errno == EWOULDBLOCK) {
 			send_error(mdrb->session, MDRD_BEOUT_FNONE,
 			    MDR_ERR_FAIL, "file is busy");
@@ -186,7 +186,7 @@ put(struct mdrd_backend *mdrb)
 	struct umdr_vec  uv[3];
 	const char      *fpath;
 	uint8_t          fflags;
-	int              oflags = O_CREAT|O_WRONLY|O_TRUNC;
+	int              oflags = O_CREAT|O_WRONLY;
 	struct session  *s = (struct session *)mdrb->session->data;
 
 	if (s->op != OP_NONE) {
@@ -233,6 +233,26 @@ put(struct mdrd_backend *mdrb)
 		close(s->fd);
 		return;
 	}
+	if (ftruncate(s->fd, 0) == -1) {
+		xlog_strerror(LOG_ERR, errno, "%s: ftruncate", __func__);
+		send_error(mdrb->session, MDRD_BEOUT_FNONE,
+		    MDR_ERR_BEFAIL, "backend failed");
+		close(s->fd);
+		return;
+	}
+	if (s->fsize == 0) {
+		/*
+		 * Nothing to upload; the file is already created and
+		 * truncated. Our OK completes the PUT and no BYTES
+		 * message follows.
+		 */
+		close(s->fd);
+		xlog(LOG_NOTICE, NULL, "%s: upload complete (sz=0)", __func__);
+		if (mdrd_beout_ok(mdrb->session, MDRD_BEOUT_FNONE) == -1)
+			xlog_strerror(LOG_ERR, errno, "%s: mdrd_beout_ok",
+			    __func__);
+		return;
+	}
 	if (mdrd_beout_ok(mdrb->session, MDRD_BEOUT_FNONE) == -1) {
 		xlog_strerror(LOG_ERR, errno, "%s: mdrd_beout_ok", __func__);
 		close(s->fd);
@@ -265,6 +285,12 @@ do_sends()
 	TAILQ_FOREACH_SAFE(s, &active_gets, entry, tmp) {
 		if (s->backoff)
 			continue;
+
+		if (s->fsize == 0) {
+			end_get(s);
+			xlog(LOG_NOTICE, NULL, "%s: send complete", __func__);
+			continue;
+		}
 
 		if (mdrd_beout_begin(s->besess, MDRD_BEOUT_FNONE,
 		    &msgdst, &msgdst_sz) == MDR_FAIL) {
@@ -308,25 +334,23 @@ read_again:
 			continue;
 		}
 		if (r == 0) {
+			/*
+			 * File was definitely truncated, otherwise we
+			 * would've read the exact byte amount.
+			 */
 			mdrd_beout_abort(s->besess);
-			if (s->fsize > 0) {
-				xlog(LOG_ERR, NULL, "%s: file truncated while "
-				    "sending", __func__);
-				mdrd_beout_abort(s->besess);
-				send_error(s->besess,
-				    MDRD_BEOUT_FNONE, MDR_ERR_BEFAIL,
-				    "file truncated while sending");
-				end_get(s);
-				continue;
-			}
+			xlog(LOG_ERR, NULL, "%s: file truncated while "
+			    "sending", __func__);
+			send_error(s->besess,
+			    MDRD_BEOUT_FNONE, MDR_ERR_BEFAIL,
+			    "file truncated while sending");
 			end_get(s);
-			xlog(LOG_NOTICE, NULL, "%s: send complete", __func__);
 			continue;
 		}
 
 		if (pmdr_pack_rsvb_finish(&pm, r) == MDR_FAIL) {
 			xlog_strerror(LOG_ERR, errno,
-			    "%s: pmdr_pack_rsvb_begin", __func__);
+			    "%s: pmdr_pack_rsvb_finish", __func__);
 			exit(1);
 		}
 
@@ -367,7 +391,6 @@ bytes(struct mdrd_backend *mdrb)
 	ssize_t          r;
 	const uint8_t   *p;
 	size_t           rem;
-	off_t            offset;
 
 	if (s->op != OP_PUT) {
 		send_error(mdrb->session, MDRD_BEOUT_FNONE, MDR_ERR_FAIL,
@@ -384,9 +407,23 @@ bytes(struct mdrd_backend *mdrb)
 	}
 	p = uv[0].v.b.bytes;
 	rem = uv[0].v.b.sz;
+
+	/*
+	 * s->fsize counts the bytes still expected. Refuse anything
+	 * beyond what the PUT announced.
+	 */
+	if (rem > s->fsize) {
+		xlog(LOG_ERR, NULL, "%s: client sent %zu bytes, only %" PRIu64
+		    " remaining", __func__, rem, s->fsize);
+		send_error(mdrb->session, MDRD_BEOUT_FNONE,
+		    MDR_ERR_FAIL, "more bytes than announced");
+		goto fail;
+	}
 again:
 	r = write(s->fd, p, rem);
 	if (r == -1) {
+		if (errno == EINTR)
+			goto again;
 		xlog_strerror(LOG_ERR, errno, "%s: write", __func__);
 		send_error(mdrb->session, MDRD_BEOUT_FNONE,
 		    MDR_ERR_BEFAIL, "backend failed");
@@ -394,20 +431,14 @@ again:
 	} else if (r < rem) {
 		p += r;
 		rem -= r;
+		s->fsize -= r;
 		goto again;
 	}
+	s->fsize -= r;
 
-	if ((offset = lseek(s->fd, 0, SEEK_CUR)) == -1) {
-		xlog_strerror(LOG_ERR, errno, "%s: lseek", __func__);
-		send_error(mdrb->session, MDRD_BEOUT_FNONE,
-		    MDR_ERR_BEFAIL, "backend failed");
-		goto fail;
-	}
-
-	if (offset >= s->fsize) {
+	if (s->fsize == 0) {
 		s->op = OP_NONE;
-		xlog(LOG_NOTICE, NULL, "%s: upload complete (sz=%" PRIu64 ")",
-		    __func__, s->fsize);
+		xlog(LOG_NOTICE, NULL, "%s: upload complete", __func__);
 		close(s->fd);
 		if (mdrd_beout_ok(mdrb->session, MDRD_BEOUT_FNONE) == -1) {
 			xlog_strerror(LOG_ERR, errno,

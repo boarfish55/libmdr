@@ -82,13 +82,14 @@ callback used to release per-connection state at close time.
 .It
 Optionally tune the listener with
 .Xr tlsev_set_socket_timeouts 3 ,
+.Xr tlsev_set_socket_nodelay 3 ,
 .Xr tlsev_set_max_conns_per_ip 3 ,
 .Xr tlsev_auto_rcv_lowat 3 ,
 or
 .Xr tlsev_set_outbuf_drained_cb 3 ,
 and register any additional file descriptors that should share the
 event loop with
-.Xr tlsev_add_fd_cb 3 .
+.Xr tlsev_fd_set 3 .
 .It
 Enter the loop with
 .Xr tlsev_run 3 ,
@@ -144,6 +145,16 @@ to close it immediately, discarding any pending output.
 For orderly close after flushing pending bytes, call
 .Xr tlsev_drain 3
 and return zero.
+.Pp
+A closed session's memory is only released at the end of the current
+event-loop iteration, so a
+.Vt "struct tlsev *"
+obtained earlier in the same iteration stays safe to pass to the
+library.
+Functions acting on a session that has already been closed fail with
+.Er EBADF
+or do nothing; see
+.Xr tlsev_reply 3 .
 .Pp
 If
 .Fa in_cb_data_free

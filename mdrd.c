@@ -48,8 +48,8 @@ int         n_children = 0;
 
 struct spawnproc      sproc;
 struct tlsev_listener listener;
-struct tlsev_fd_cb    backend_reader;
-int                   backend_wfd;
+struct tlsev_fd       backend_reader;
+struct tlsev_fd       backend_writer;
 pid_t                 backend_pid = 0;
 volatile sig_atomic_t shutdown_triggered = 0;
 volatile sig_atomic_t reload_cert_triggered = 0;
@@ -120,10 +120,16 @@ struct mdrd_conf mdrd_conf = {
 	131072,                            /* max_send_queue_size */
 	2,                                 /* socket_timeout_min */
 	10,                                /* socket_timeout_max */
+	1,                                 /* socket_nodelay */
 	MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT,  /* max_client_msg_size */
 	MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT, /* max_backend_msg_size */
 	MDRD_MAX_CERT_SIZE_DEFAULT,        /* max_cert_size */
+#ifdef __OpenBSD__
+	/* See below for why we default to off. */
 	0,                                 /* use_rcv_lowat */
+#else
+	1,                                 /* use_rcv_lowat */
+#endif
 	0,                                 /* so_debug */
 	0,                                 /* rcvbuf */
 	0,                                 /* sndbuf */
@@ -269,6 +275,12 @@ struct flatconf flatconf_vars[] = {
 		FLATCONF_ULONG,
 		&mdrd_conf.socket_timeout_max,
 		sizeof(mdrd_conf.socket_timeout_max)
+	},
+	{
+		"socket_nodelay",
+		FLATCONF_BOOLINT,
+		&mdrd_conf.socket_nodelay,
+		sizeof(mdrd_conf.socket_nodelay)
 	},
 	{
 		"max_client_msg_size",
@@ -763,10 +775,25 @@ reload_crls(SSL_CTX *ctx)
 }
 
 static int
+dispatch_loop(struct tlsev_fd *unused, uint8_t evtype, void *unused_args)
+{
+	int r;
+
+	while ((r = client_dispatch_msg())) {
+		if (r == -1) {
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: client_dispatch_msg", __func__);
+			return -1;
+		}
+	}
+	return 1;
+}
+
+static int
 listener_tasks(struct tlsev_listener *l, void *args)
 {
 	SSL_CTX         *ctx = (SSL_CTX *)args;
-	struct timespec  now;
+	struct timespec  now, delta;
 	int              r;
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -795,13 +822,7 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		 * In case the backend pipe was full, make sure
 		 * to drain pending client messages.
 		 */
-		while ((r = client_dispatch_msg())) {
-			if (r == -1) {
-				xlog_strerror(LOG_ERR, errno,
-				    "%s: client_dispatch_msg", __func__);
-				break;
-			}
-		}
+		dispatch_loop(0, 0, NULL);
 		memcpy(&next_client_msg_dispatch, &now, sizeof(now));
 
 		/*
@@ -809,7 +830,10 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		 * bad given we'll also try anytime we get
 		 * bytes from clients.
 		 */
-		next_client_msg_dispatch.tv_nsec += 100000000;
+		delta.tv_sec = 0;
+		delta.tv_nsec = 100000000;
+		timespecadd(&next_client_msg_dispatch, &delta,
+		    &next_client_msg_dispatch);
 	}
 
 	if (reload_cert_triggered ||
@@ -868,6 +892,11 @@ run()
 		xlog_strerror(LOG_ERR, errno, "tlsev_set_socket_timeouts");
 		return 1;
 	}
+	if (tlsev_set_socket_nodelay(&listener,
+	    mdrd_conf.socket_nodelay) == -1) {
+		xlog_strerror(LOG_ERR, errno, "tlsev_set_socket_nodelay");
+		return 1;
+	}
 	if (tlsev_set_max_conns_per_ip(&listener,
 	    mdrd_conf.max_conn_per_ip) == -1) {
 		xlog_strerror(LOG_ERR, errno, "tlsev_set_max_conns_per_ip");
@@ -880,7 +909,7 @@ run()
 		return 1;
 	}
 
-	if (tlsev_add_fd_cb(&listener, &backend_reader)) {
+	if (tlsev_fd_set(&listener, &backend_reader)) {
 		xlog_strerror(LOG_ERR, errno, "tlsev_add_fd_cb");
 		return 1;
 	}
@@ -1287,13 +1316,13 @@ spawn_backend(int idx)
 	int         fds[2];
 
 	if (spawnproc_exec(&sproc, mdrd_conf.backend_argv,
-	    &backend_pid, &backend_wfd, &backend_reader.fd,
+	    &backend_pid, &backend_writer.fd, &backend_reader.fd,
 	    mdrd_conf.backend_uid, mdrd_conf.backend_gid,
 	    xerrz(&e)) == -1) {
 		xlog(LOG_ERR, &e, __func__);
 		return -1;
 	}
-	if (fcntl(backend_wfd, F_SETFL, O_NONBLOCK) == -1) {
+	if (fcntl(backend_writer.fd, F_SETFL, O_NONBLOCK) == -1) {
 		xlog_strerror(LOG_ERR, errno, "pipe");
 		return -1;
 	}
@@ -1306,7 +1335,7 @@ spawn_backend(int idx)
 	if ((counter_pipes[idx].pid = fork()) == -1) {
 		xlog_strerror(LOG_ERR, errno, "fork");
 		close(backend_reader.fd);
-		close(backend_wfd);
+		close(backend_writer.fd);
 		close(fds[0]);
 		close(fds[1]);
 		return -1;
@@ -1327,7 +1356,7 @@ spawn_backend(int idx)
 	counter_pipes[idx].fd = fds[0];
 	close(fds[1]);
 	close(backend_reader.fd);
-	close(backend_wfd);
+	close(backend_writer.fd);
 	return 0;
 }
 
@@ -1794,6 +1823,12 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	bzero(&backend_writer, sizeof(backend_writer));
+	backend_writer.evfilter = TLSEV_NONE;
+	backend_writer.cb = &dispatch_loop;
+
+	bzero(&backend_reader, sizeof(backend_reader));
+	backend_reader.evfilter = TLSEV_READ;
 	backend_reader.cb = &backend_msg_in_cb;
 
 	for (i = 0; i < mdrd_conf.prefork; i++) {

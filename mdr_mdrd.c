@@ -40,11 +40,37 @@ session_free(void *data)
 	free(s);
 }
 
+/*
+ * Read an unsigned decimal size from the environment variable 'name' into
+ * *v, or use 'def' if it is unset. Empty, negative or malformed values
+ * fail with EINVAL, values that don't fit with ERANGE.
+ */
+static int
+env_u64(const char *name, uint64_t def, uint64_t *v)
+{
+	const char *e;
+	char       *end;
+
+	if ((e = getenv(name)) == NULL) {
+		*v = def;
+		return 0;
+	}
+	if (e[0] == '\0' || e[0] == '-') {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	errno = 0;
+	*v = strtoull(e, &end, 10);
+	if (*end != '\0') {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+	return (errno) ? MDR_FAIL : 0;
+}
+
 int
 mdrd_backend_init(struct mdrd_backend *mdrb, int in_fd, int out_fd)
 {
-	char *end;
-
 	/*
 	 * We need the following messages for mdrd to function at
 	 * a minimum (not just in this function).
@@ -57,37 +83,21 @@ mdrd_backend_init(struct mdrd_backend *mdrb, int in_fd, int out_fd)
 
 	bzero(mdrb, sizeof(struct mdrd_backend));
 
-	if (getenv("MDRD_MAX_CERT_SIZE") != NULL) {
-		errno = 0;
-		mdrb->max_cert_size =
-		    strtoull(getenv("MDRD_MAX_CERT_SIZE"), &end, 10);
-		if (errno || *end != '\0')
-			return MDR_FAIL;
-	} else
-		mdrb->max_cert_size = MDRD_MAX_CERT_SIZE_DEFAULT;
-
-	if (getenv("MDRD_MAX_CLIENT_MSG_SIZE") != NULL) {
-		errno = 0;
-		mdrb->max_client_msg_size =
-		    strtoull(getenv("MDRD_MAX_CLIENT_MSG_SIZE"), &end, 10);
-		if (errno || *end != '\0')
-			return MDR_FAIL;
-	} else
-		mdrb->max_client_msg_size = MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT;
-
-	if (getenv("MDRD_MAX_BACKEND_MSG_SIZE") != NULL) {
-		errno = 0;
-		mdrb->max_backend_msg_size =
-		    strtoull(getenv("MDRD_MAX_BACKEND_MSG_SIZE"), &end, 10);
-		if (errno || *end != '\0')
-			return MDR_FAIL;
-		if (mdrb->max_backend_msg_size <
-		    MDRD_MAX_BACKEND_MSG_SIZE_LBOUND) {
-			errno = ERANGE;
-			return MDR_FAIL;
-		}
-	} else
-		mdrb->max_backend_msg_size = MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT;
+	if (env_u64("MDRD_MAX_CERT_SIZE", MDRD_MAX_CERT_SIZE_DEFAULT,
+	    &mdrb->max_cert_size) == MDR_FAIL)
+		return MDR_FAIL;
+	if (env_u64("MDRD_MAX_CLIENT_MSG_SIZE",
+	    MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT,
+	    &mdrb->max_client_msg_size) == MDR_FAIL)
+		return MDR_FAIL;
+	if (env_u64("MDRD_MAX_BACKEND_MSG_SIZE",
+	    MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT,
+	    &mdrb->max_backend_msg_size) == MDR_FAIL)
+		return MDR_FAIL;
+	if (mdrb->max_backend_msg_size < MDRD_MAX_BACKEND_MSG_SIZE_LBOUND) {
+		errno = ERANGE;
+		return MDR_FAIL;
+	}
 
 	mdrb->in_fd = in_fd;
 	mdrb->in_bufsz = sizeof(struct sockaddr_in6) +
@@ -428,6 +438,60 @@ mdrd_beout_ok(const struct mdrd_besession *sess, uint32_t beout_flags)
 		mdrd_beout_abort(sess);
 		return MDR_FAIL;
 	}
+
+	if (mdrd_backend_flush(sess->be) == MDR_FAIL &&
+	    errno != EINTR && errno != EAGAIN)
+		return MDR_FAIL;
+
+	return 0;
+}
+
+/*
+ * Ask mdrd to close the client connection without sending it anything
+ * further. Bytes already queued for the client are still delivered
+ * before the close. Like mdrd_beout_finish() with MDRD_BEOUT_FCLOSE,
+ * the session is freed once the message is flushed.
+ */
+int
+mdrd_beout_close(const struct mdrd_besession *sess)
+{
+	if (sess == NULL || sess->be == NULL) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
+
+	if (mdr_msg_mdrd_beout_empty == NULL) {
+		errno = ENOMSG;
+		return MDR_FAIL;
+	}
+
+	if (sess->be->out_finalized) {
+		errno = EBUSY;
+		return MDR_FAIL;
+	}
+
+	if (mdrd_beout_abort(sess) == MDR_FAIL)
+		return MDR_FAIL;
+
+	sess->be->out_flags = MDRD_BEOUT_FCLOSE;
+
+	pmdr_init(&sess->be->pm, sess->be->out_buf, sess->be->out_bufsz,
+	    MDR_FNONE);
+	sess->be->pv[0].type = MDR_U64;
+	sess->be->pv[0].v.u64 = sess->id;
+	sess->be->pv[1].type = MDR_I32;
+	sess->be->pv[1].v.i32 = sess->fd;
+	sess->be->pv[2].type = MDR_U32;
+	sess->be->pv[2].v.u32 = MDRD_BEOUT_FCLOSE;
+	if (pmdr_pack(&sess->be->pm, mdr_msg_mdrd_beout_empty,
+	    sess->be->pv, 3) == MDR_FAIL)
+		return MDR_FAIL;
+
+	/* Override our const here, we own this internal field. */
+	((struct mdrd_besession *)sess)->must_free = 1;
+
+	sess->be->out_finalized = 1;
+	sess->be->out_msgsz = pmdr_size(&sess->be->pm);
 	return 0;
 }
 

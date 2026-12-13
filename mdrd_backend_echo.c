@@ -171,8 +171,7 @@ process_messages()
 			}
 			continue;
 		}
-		memcpy(msgdst, umdr_buf(mdrb.msg),
-		    MIN(umdr_size(mdrb.msg), dstsz));
+		memcpy(msgdst, umdr_buf(mdrb.msg), umdr_size(mdrb.msg));
 		if (mdrd_beout_finish(mdrb.session) == MDR_FAIL) {
 			xlog_strerror(LOG_ERR, errno, "mdrd_beout_finish");
 			exit(1);

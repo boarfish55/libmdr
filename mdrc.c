@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: ISC
  */
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <ctype.h>
 #include <err.h>
 #include <getopt.h>
@@ -334,6 +336,7 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 	SSL             *ssl;
 	int              i, j, r, len;
 	int              fd;
+	int              nodelay = 1;
 	char            *buf, *p;
 	size_t           buf_sz;
 	struct umdr      reply;
@@ -390,8 +393,17 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 	if (BIO_do_connect(b) <= 0)
 		ssl_err();
 
+	fd = BIO_get_fd(b, NULL);
+
+	/*
+	 * Each request is written as whole TLS records; don't let Nagle
+	 * hold back the tail of a message while waiting on a delayed ACK.
+	 */
+	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+	    &nodelay, sizeof(nodelay)) == -1)
+		err(1, "setsockopt");
+
 	if (rcvbuf > 0) {
-		fd = BIO_get_fd(b, NULL);
 		if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
 		    &rcvbuf, sizeof(rcvbuf)) == -1)
 			err(1, "setsockopt");
