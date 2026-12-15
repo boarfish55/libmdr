@@ -195,7 +195,11 @@ done
 # sizes that don't divide evenly.
 echo "* running PUT/GET round trips of varying sizes on mdrfserve"
 for sz in 0 1 127 128 12288 12289 16356 16357 16384 100001 3000007; do
-	openssl rand "$sz" > "sz-${sz}"
+	if [ "$sz" -eq 0 ]; then
+		: > "sz-${sz}"
+	else
+		openssl rand "$sz" > "sz-${sz}"
+	fi
 	$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
 		"sz-${sz}" "localhost:sz-${sz}"
 	cmp "sz-${sz}" "$server_basedir/sz-${sz}"
