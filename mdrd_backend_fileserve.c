@@ -622,7 +622,8 @@ process_messages()
 					    "mdr_beout_error");
 					exit(1);
 				}
-				exit(1);
+				X509_STORE_CTX_cleanup(ctx);
+				continue;
 			}
 			X509_STORE_CTX_cleanup(ctx);
 

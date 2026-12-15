@@ -308,6 +308,8 @@ client_close_cb(struct tlsev *t, void *data)
 static void
 client_dequeue_msg(struct client *c, struct client_msg *msg, int dealloc)
 {
+	struct client_msg *m;
+
 	TAILQ_REMOVE(&c->msgq, msg, entry);
 	c->msgq_len--;
 	c->msgq_bytes -= msg->len;
@@ -315,7 +317,13 @@ client_dequeue_msg(struct client *c, struct client_msg *msg, int dealloc)
 		free(msg->buf);
 		free(msg);
 	}
-	if (c->msgq_len == 0)
+
+	/*
+	 * Remove a client from the queue if it has no completed message
+	 * awaiting dequeuing. The dispatch function relies on having at least
+	 * one complete message.
+	 */
+	if ((m = TAILQ_FIRST(&c->msgq)) == NULL || !m->complete)
 		idxheap_removek(&client_priq, c);
 	else
 		idxheap_update(&client_priq, c);
@@ -472,7 +480,7 @@ client_add_bytes(struct client *c, const char *buf, size_t n,
 			}
 			memcpy(m->buf + m->len, buf, sizeof(sz_hdr) - m->len);
 		}
-		sz_hdr = be64toh(*(uint64_t *)m->buf);
+		sz_hdr = be64buftoh(m->buf);
 		if (sz_hdr < mdr_hdr_size(0))
 			return XERRF(e, XLOG_APP, XLOG_BADMSG,
 			    "mdr declared size (%" PRIu64 ") is less than "
@@ -496,7 +504,7 @@ client_add_bytes(struct client *c, const char *buf, size_t n,
 			return XERRF(e, XLOG_ERRNO, errno, "malloc");
 
 		if (n >= sizeof(uint64_t)) {
-			sz_hdr = be64toh(*(uint64_t *)buf);
+			sz_hdr = be64buftoh(buf);
 			if (sz_hdr < mdr_hdr_size(0)) {
 				free(m);
 				return XERRF(e, XLOG_APP, XLOG_BADMSG,
@@ -798,6 +806,20 @@ client_dispatch_msg(void)
 			tlsev_drain(c->t);
 			client_dequeue_msg(c, msg, 1);
 		}
+		return 1;
+	}
+
+	if (umdr_size(&msg->msg) != msg->len) {
+		xlog(LOG_ERR, NULL, "%s: umdr_size (%" PRIu64 ") != "
+		    "msg->len (%td)", __func__,
+		    umdr_size(&msg->msg), msg->len);
+		error_reply(c->t, MDR_ERR_BEFAIL, "backend failure");
+		/*
+		 * Safe to just kill this client; this is a bug on our end.
+		 */
+		idxheap_removek(&client_priq, c);
+		tlsev_drain(c->t);
+		client_dequeue_msg(c, msg, 1);
 		return 1;
 	}
 

@@ -151,7 +151,8 @@ process_messages()
 				    "verify failed") == MDR_FAIL)
 					xlog_strerror(LOG_ERR, errno,
 					    "mdr_beout_error");
-				exit(1);
+				X509_STORE_CTX_cleanup(ctx);
+				continue;
 			}
 			X509_STORE_CTX_cleanup(ctx);
 		}
