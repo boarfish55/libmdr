@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: ISC
  */
 %{
+#include <sys/param.h>
 #include <ctype.h>
 #include <errno.h>
 #include <limits.h>
@@ -494,7 +495,7 @@ flatconf_get_alloculonglist(void *dst, size_t *sz)
 	uint64_t                *p;
 	struct flatconf_value   *v;
 	int                      i, n;
-	size_t                   sum = 0;
+	size_t                   hdr, sum = 0;
 
 	for (n = 0, v = flatconf_values; v != NULL; v = v->next, n++) {
 		if (v->type != POSITIVE_INT) {
@@ -514,7 +515,14 @@ flatconf_get_alloculonglist(void *dst, size_t *sz)
 	if (n == 0)
 		return 1;
 
-	sum += (n + 1) * sizeof(uint64_t *);
+	/*
+	 * On 32-bit platforms we need to make sure the uint values are
+	 * 8-byte aligned, so "extend" the header size so actual uint values
+	 * are stored properly aligned.
+	 */
+	hdr = roundup((n + 1) * sizeof(uint64_t *), sizeof(uint64_t));
+
+	sum += hdr;
 
 	*pdst = malloc(sum);
 	if (*pdst == NULL) {
@@ -524,7 +532,8 @@ flatconf_get_alloculonglist(void *dst, size_t *sz)
 	*sz = sum;
 
 	(*pdst)[n] = NULL;
-	p = (uint64_t *)((char *)(*pdst) + (sizeof(uint64_t *) * (n + 1)));
+
+	p = (uint64_t *)((char *)(*pdst) + hdr);
 
 	for (i = n - 1, v = flatconf_values; v != NULL; v = v->next, i--) {
 		(*pdst)[i] = p;
