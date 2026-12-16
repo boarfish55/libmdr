@@ -95,6 +95,7 @@ install: all
 	install -d -o root -g bin -m 0755 ${PREFIX}/lib
 	install -d -o root -g bin -m 0755 ${PREFIX}/libexec/libmdr
 	install -d -o root -g bin -m 0755 ${PREFIX}/share/doc/libmdr
+	install -d -o root -g bin -m 0755 ${PREFIX}/man/man1
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man3
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man5
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man8
@@ -112,6 +113,7 @@ install: all
 	install -o root -g bin -m 0444 LICENSE ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 mdrd.conf.sample ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 mdr.spec ${PREFIX}/share/doc/libmdr/
+	install -o root -g bin -m 0444 man/*.1 ${PREFIX}/man/man1/
 	install -o root -g bin -m 0444 man/*.3 ${PREFIX}/man/man3/
 	install -o root -g bin -m 0444 man/*.5 ${PREFIX}/man/man5/
 	install -o root -g bin -m 0444 man/*.8 ${PREFIX}/man/man8/

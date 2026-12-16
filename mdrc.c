@@ -45,31 +45,55 @@ int rcvbuf = 0;
 static void
 usage()
 {
-	printf("%s: [options] <label|domain:code:variant> [format] [args]\n"
+	printf("usage: %s [-hi] [-A acct_id] [-B rcvbuf] [-C ca_file] "
+	    "[-c cert_file]\n"
+	    "            [-D delay_ms] [-k key_file] [-n count] "
+	    "[-r spec_path]\n"
+	    "            [-S stream_id] [-T trace_id] "
+	    "[-t host:port | -t -]\n"
+	    "            <label|domain:code:variant> [format [arg ...]]\n"
+	    "       %s [-r spec_path] -\n"
 	    "\n"
 	    "  <label>      message label from the spec registry, "
 	    "e.g. mdr.error\n"
 	    "  <d:c:v>      message DCV, decimal or 0x-prefixed hex\n"
-	    "  [format]     ':'-separated field types; omit it (or pass "
-	    "'-') for a\n"
-	    "               message with no fields\n"
+	    "  [format]     ':'-separated field types, one per field: "
+	    "u8-u64, i8-i64,\n"
+	    "               f32, f64, s, b (hex) or m (hex, packed "
+	    "message); omit it\n"
+	    "               (or pass '-') for a message with no fields\n"
+	    "  -A           set the accounting ID, decimal or 0x-prefixed "
+	    "hex\n"
+	    "  -B           socket receive buffer size (SO_RCVBUF)\n"
+	    "  -C           CA file to verify the server against, instead "
+	    "of the\n"
+	    "               system default\n"
+	    "  -c           client certificate (PEM); needs -k\n"
+	    "  -D           send one byte at a time, sleeping this many "
+	    "ms after each\n"
+	    "  -h           print this help\n"
+	    "  -i           do not verify the server certificate\n"
+	    "  -k           client private key (PEM); needs -c\n"
+	    "  -n           send the message this many times\n"
 	    "  -r           spec file or directory to load instead of "
 	    "the default;\n"
 	    "               repeat to load several, in lexicographic "
 	    "order\n"
 	    "  -S           set the stream ID, decimal or 0x-prefixed hex\n"
-	    "  -A           set the accounting ID, decimal or 0x-prefixed "
-	    "hex\n"
 	    "  -T           set the 16-byte trace ID, as 32 hex digits; "
 	    "the bytes may\n"
 	    "               be written plain, 0x-prefixed, or each one "
 	    "prefixed by 'x'\n"
+	    "  -t           send over TLS to host:port and print the "
+	    "reply; '-' writes\n"
+	    "               the packed message to standard output "
+	    "instead\n"
 	    "\n"
-	    "A single '-' in place of the message reads messages from "
-	    "standard input\n"
-	    "and prints them; '-t -' writes the packed message to standard "
-	    "output.\n",
-	    program);
+	    "Without -t, the packed message is only printed. A single '-' "
+	    "in place\n"
+	    "of the message reads messages from standard input and prints "
+	    "them.\n",
+	    program, program);
 }
 
 static uint64_t
@@ -159,7 +183,8 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 	 * Possible types in spec:
 	 *   u8, u16, u32, u64
 	 *   i8, i16, i32, i64
-	 *   bN, sN
+	 *   f32, f64
+	 *   b, s, m
 	 */
 	for (p = spec, prev = spec, a = args;
 	    !finish && a - args < count; p++) {
@@ -486,26 +511,23 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 static void
 do_stdin()
 {
-	int          r, len;
+	ssize_t      r;
 	char        *buf;
-	size_t       buf_sz;
+	size_t       buf_sz = 4096, len = 0;
+	uint64_t     msg_sz;
 	struct umdr  reply;
 
+	if ((buf = malloc(buf_sz)) == NULL)
+		err(1, "malloc");
+
 	for (;;) {
-		buf_sz = 4096;
-		if ((buf = malloc(buf_sz)) == NULL)
-			err(1, "malloc");
-		for (len = 0;;) {
-			r = read(0, buf + len, buf_sz - len);
-			if (r == -1)
-				err(1, "read");
-
-			if (r == 0) {
-				free(buf);
-				return;
-			}
-
-			len += r;
+		/*
+		 * A single read() may return several messages, or the tail
+		 * of one and the head of the next, so decode every complete
+		 * message in the buffer and keep whatever is left over for
+		 * the next read.
+		 */
+		while (len > 0) {
 			/*
 			 * MDR_FALL: this is a debugging client, so accept
 			 * and display whatever features a message carries
@@ -514,26 +536,39 @@ do_stdin()
 			if (umdr_init(&reply, buf, len, MDR_FALL)
 			    == MDR_FAIL) {
 				if (errno == EAGAIN)
-					continue;
-				else
-					err(1, "mdr_init_unpack");
+					break;
+				err(1, "umdr_init");
 			}
-			if (!umdr_pending(&reply))
+			msg_sz = umdr_size(&reply);
+			if (umdr_pending(&reply)) {
+				if (msg_sz <= buf_sz)
+					break;
+				if (msg_sz >= INT_MAX)
+					errx(1, "payload too large for "
+					    "receiving");
+				if ((buf = realloc(buf, msg_sz)) == NULL)
+					err(1, "realloc");
+				buf_sz = msg_sz;
 				break;
-			if (buf_sz >= umdr_size(&reply))
-				continue;
-			if (umdr_size(&reply) >= INT_MAX)
-				errx(1, "payload too large for receiving");
-			buf = realloc(buf, umdr_size(&reply));
-			if (buf == NULL)
-				err(1, "realloc");
-			buf_sz = umdr_size(&reply);
+			}
+			printf("\nReceived:\n");
+			if (umdr_print(stdout, &reply) == MDR_FAIL)
+				warn("umdr_print");
+			len -= msg_sz;
+			memmove(buf, buf + msg_sz, len);
 		}
-		printf("\nReceived:\n");
-		if (umdr_print(stdout, &reply) == MDR_FAIL)
-			warn("umdr_print");
-		free(buf);
+
+		r = read(0, buf + len, buf_sz - len);
+		if (r == -1)
+			err(1, "read");
+		if (r == 0)
+			break;
+		len += r;
 	}
+	if (len > 0)
+		warnx("%zu trailing bytes: truncated message at end of input",
+		    len);
+	free(buf);
 }
 
 static void
@@ -546,7 +581,7 @@ do_stdout(struct pmdr *m)
 
 	for (i = 0; i < repeat; i++) {
 		if (i > 0)
-			printf("\n");
+			fprintf(stderr, "\n");
 		fprintf(stderr, "Sent:\n");
 		if (pmdr_print(stderr, m) == MDR_FAIL)
 			warn("pmdr_print");
@@ -645,6 +680,9 @@ main(int argc, char **argv)
 		usage();
 		exit(1);
 	}
+
+	if ((key_path == NULL) != (crt_path == NULL))
+		errx(1, "-c and -k must be given together");
 
 	if (mdr_load_specs(nspecs > 0 ? specs : NULL, NULL) == MDR_FAIL)
 		errx(1, "failed to load the spec registry");

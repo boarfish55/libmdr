@@ -132,6 +132,7 @@ install: all
 	mkdir -p ${DESTDIR}${LIBDIR}/pkgconfig
 	mkdir -p ${DESTDIR}${INCLUDEDIR}/mdr
 	mkdir -p ${DESTDIR}${DOCDIR}/examples
+	mkdir -p ${DESTDIR}${MANDIR}/man1
 	mkdir -p ${DESTDIR}${MANDIR}/man3
 	mkdir -p ${DESTDIR}${MANDIR}/man5
 	mkdir -p ${DESTDIR}${MANDIR}/man8
@@ -153,6 +154,7 @@ install: all
 		${DESTDIR}${LIBDIR}/libflatconf.so.${VERSION_MAJOR}
 	ln -fs libflatconf.so.${VERSION} ${DESTDIR}${LIBDIR}/libflatconf.so
 	install -m 0644 mdrd.conf.sample ${DESTDIR}${DOCDIR}/examples/
+	install -m 0644 man/*.1 ${DESTDIR}${MANDIR}/man1/
 	install -m 0644 man/*.3 ${DESTDIR}${MANDIR}/man3/
 	install -m 0644 man/*.5 ${DESTDIR}${MANDIR}/man5/
 	install -m 0644 man/*.8 ${DESTDIR}${MANDIR}/man8/

@@ -1,0 +1,215 @@
+.\"
+.\" Copyright (C) 2026 Pascal Lalonde <plalonde@overnet.ca>
+.\"
+.\" SPDX-License-Identifier: ISC
+.\"
+.Dd $Mdocdate$
+.Dt MDRC 1
+.Os
+.Sh NAME
+.Nm mdrc
+.Nd build, send and decode mdr messages
+.Sh SYNOPSIS
+.Nm mdrc
+.Op Fl hi
+.Op Fl A Ar acct_id
+.Op Fl B Ar rcvbuf
+.Op Fl C Ar ca_file
+.Op Fl c Ar cert_file
+.Op Fl D Ar delay_ms
+.Op Fl k Ar key_file
+.Op Fl n Ar count
+.Op Fl r Ar spec_path
+.Op Fl S Ar stream_id
+.Op Fl T Ar trace_id
+.Op Fl t Ar host : Ns Ar port | Fl t Cm -
+.Ar message
+.Op Ar format Op Ar arg ...
+.Nm mdrc
+.Op Fl r Ar spec_path
+.Cm -
+.Sh DESCRIPTION
+.Nm
+is a debugging client for
+.Xr mdr 3
+messages.
+It packs a message from its command-line arguments, then prints it,
+writes it to standard output, or sends it over TLS to a server such as
+.Xr mdrd 8
+and prints the reply.
+.Pp
+.Ar message
+names the message to build, either by its label in the spec registry
+.Pq for example Sy mdr.error
+or by its
+.Ar domain : Ns Ar code : Ns Ar variant
+triplet, each part in decimal or 0x-prefixed hexadecimal.
+The registry is described in
+.Xr mdr.spec 5 .
+.Pp
+.Ar format
+is a
+.So \&: Sc Ns -separated
+list of field types, one per field of the message, followed by one
+.Ar arg
+per field, in order.
+The number of types must match the number of fields in the message's
+spec.
+For a message with no fields,
+.Ar format
+may be omitted or given as
+.Sq - .
+The types are:
+.Bl -tag -width "u8, u16, u32, u64"
+.It Cm u8 , u16 , u32 , u64
+Unsigned integer, in decimal.
+.It Cm i8 , i16 , i32 , i64
+Signed integer, in decimal.
+.It Cm f32 , f64
+Floating-point number, in any form accepted by
+.Xr strtod 3 .
+.It Cm s
+String.
+.It Cm b
+Byte string, written in hexadecimal as for
+.Fl T
+below, up to 1024 bytes.
+.It Cm m
+A nested, already-packed
+.Xr mdr 3
+message, written in hexadecimal like
+.Cm b .
+.El
+.Pp
+Messages with array or sequence fields cannot be built from the command
+line.
+.Pp
+When the only operand is
+.Sq - ,
+.Nm
+instead reads a stream of packed messages from standard input and
+prints each one until end of file.
+This decodes the output of
+.Fl t Cm - ,
+or of anything else that writes raw
+.Xr mdr 3
+messages.
+.Pp
+The options are:
+.Bl -tag -width "-t host:port"
+.It Fl A Ar acct_id
+Set the message's accounting ID, in decimal or 0x-prefixed hexadecimal.
+.It Fl B Ar rcvbuf
+Set the socket receive buffer size
+.Pq Dv SO_RCVBUF
+to
+.Ar rcvbuf
+bytes before the TLS handshake.
+.It Fl C Ar ca_file
+Verify the server against the CA certificates in
+.Ar ca_file
+instead of the system's default trust store.
+.It Fl c Ar cert_file
+Present the PEM client certificate in
+.Ar cert_file .
+Requires
+.Fl k .
+.It Fl D Ar delay_ms
+Write the message one byte at a time, sleeping
+.Ar delay_ms
+milliseconds after each byte.
+This exercises a server's handling of fragmented input; each byte goes
+out in its own TLS record.
+.It Fl h
+Print a usage summary and exit.
+.It Fl i
+Do not verify the server's certificate.
+.It Fl k Ar key_file
+Use the PEM private key in
+.Ar key_file
+for the client certificate.
+Requires
+.Fl c .
+.It Fl n Ar count
+Send the message
+.Ar count
+times, waiting for the reply to each before sending the next.
+The default is 1.
+.It Fl r Ar spec_path
+Load the spec registry from
+.Ar spec_path ,
+a file or a directory, instead of the defaults.
+May be repeated to load several; files under a directory are loaded in
+lexicographic order of their names.
+.It Fl S Ar stream_id
+Set the message's stream ID, in decimal or 0x-prefixed hexadecimal.
+.It Fl T Ar trace_id
+Set the message's 16-byte trace ID, written as 32 hexadecimal digits.
+The digits may be written plain
+.Pq Li 0011...ff ,
+with a
+.Li 0x
+prefix
+.Pq Li 0x0011...ff ,
+or with each byte prefixed by
+.Sq x
+.Pq Li x00x11...xff .
+.It Fl t Ar host : Ns Ar port
+Connect to
+.Ar host
+on
+.Ar port
+over TLS, send the message, and print both the message sent and the
+reply received.
+.Ar host
+is also used for SNI and is checked against the server certificate's
+name.
+.It Fl t Cm -
+Write the packed message to standard output instead, and print it on
+standard error.
+.El
+.Pp
+Without
+.Fl t ,
+.Nm
+only prints the packed message.
+.Sh FILES
+.Bl -tag -width "/etc/mdr.spec.d" -compact
+.It Pa /etc/mdr.spec
+.It Pa /etc/mdr.spec.d
+Default spec registry, read unless
+.Fl r
+is given.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Print a message without sending it:
+.Bd -literal -offset indent
+$ mdrc mdr.error u32:s 5 "not found"
+.Ed
+.Pp
+Send it to a local
+.Xr mdrd 8
+with a client certificate:
+.Bd -literal -offset indent
+$ mdrc -C ca.pem -c client.crt -k client.key -t localhost:9792 \e
+    mdr.error u32:s 5 "not found"
+.Ed
+.Pp
+Pack a message into a file, then decode it:
+.Bd -literal -offset indent
+$ mdrc -t - mdr.error u32:s 5 "not found" > msg.bin
+$ mdrc - < msg.bin
+.Ed
+.Sh SEE ALSO
+.Xr mdr 3 ,
+.Xr mdr.spec 5 ,
+.Xr mdrd 8
+.Sh HISTORY
+.Nm
+first appeared in
+.Sy mdr
+0.8.0 .
+.Sh AUTHORS
+.An Pascal Lalonde Aq Mt plalonde@overnet.ca
