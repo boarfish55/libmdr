@@ -812,6 +812,9 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		listener_counters.client_unholds = 0;
 		listener_counters.backend_backoffs = 0;
 		listener_counters.backend_resumes = 0;
+		listener_counters.messages_dispatched = 0;
+		listener_counters.dispatch_wait_us_sum = 0;
+		listener_counters.dispatch_wait_us_max = 0;
 
 		memcpy(&next_counter_update, &now, sizeof(now));
 		next_counter_update.tv_sec += 1;
@@ -1110,6 +1113,12 @@ read_counters()
 		printf("  client_unholds: %" PRIu64 "\n", c.client_unholds);
 		printf("  backend_backoffs: %" PRIu64 "\n", c.backend_backoffs);
 		printf("  backend_resumes: %" PRIu64 "\n", c.backend_resumes);
+		printf("  messages_dispatched: %" PRIu64 "\n",
+		    c.messages_dispatched);
+		printf("  dispatch_wait_us_sum: %" PRIu64 "\n",
+		    c.dispatch_wait_us_sum);
+		printf("  dispatch_wait_us_max: %" PRIu64 "\n",
+		    c.dispatch_wait_us_max);
 
 		printf("  raw_bytes_in: %" PRIu64 "\n", c.tlsev.raw_bytes_in);
 		printf("  raw_bytes_out: %" PRIu64 "\n", c.tlsev.raw_bytes_out);
@@ -1155,6 +1164,10 @@ read_counters()
 		global.client_unholds += c.client_unholds;
 		global.backend_backoffs += c.backend_backoffs;
 		global.backend_resumes += c.backend_resumes;
+		global.messages_dispatched += c.messages_dispatched;
+		global.dispatch_wait_us_sum += c.dispatch_wait_us_sum;
+		if (c.dispatch_wait_us_max > global.dispatch_wait_us_max)
+			global.dispatch_wait_us_max = c.dispatch_wait_us_max;
 	}
 	close(fd);
 
@@ -1168,6 +1181,12 @@ read_counters()
 	printf("  client_unholds: %" PRIu64 "\n", global.client_unholds);
 	printf("  backend_backoffs: %" PRIu64 "\n", global.backend_backoffs);
 	printf("  backend_resumes: %" PRIu64 "\n", global.backend_resumes);
+	printf("  messages_dispatched: %" PRIu64 "\n",
+	    global.messages_dispatched);
+	printf("  dispatch_wait_us_sum: %" PRIu64 "\n",
+	    global.dispatch_wait_us_sum);
+	printf("  dispatch_wait_us_max: %" PRIu64 "\n",
+	    global.dispatch_wait_us_max);
 
 	printf("  raw_bytes_in: %" PRIu64 "\n", global.tlsev.raw_bytes_in);
 	printf("  raw_bytes_out: %" PRIu64 "\n", global.tlsev.raw_bytes_out);
@@ -1503,9 +1522,9 @@ parent_loop()
 		    chld_counters.tlsev.sys_ulimit_hits;
 		counter_pipes[pidx].counters.tlsev.active_clients =
 		    chld_counters.tlsev.active_clients;
-		counter_pipes[pidx].counters.tlsev.max_clients_reached =
+		counter_pipes[pidx].counters.tlsev.max_clients_reached +=
 		    chld_counters.tlsev.max_clients_reached;
-		counter_pipes[pidx].counters.tlsev.session_timeouts =
+		counter_pipes[pidx].counters.tlsev.session_timeouts +=
 		    chld_counters.tlsev.session_timeouts;
 
 		counter_pipes[pidx].counters.messages_in +=
@@ -1514,6 +1533,22 @@ parent_loop()
 		    chld_counters.messages_in_rejected;
 		counter_pipes[pidx].counters.messages_out +=
 		    chld_counters.messages_out;
+		counter_pipes[pidx].counters.client_holds +=
+		    chld_counters.client_holds;
+		counter_pipes[pidx].counters.client_unholds +=
+		    chld_counters.client_unholds;
+		counter_pipes[pidx].counters.backend_backoffs +=
+		    chld_counters.backend_backoffs;
+		counter_pipes[pidx].counters.backend_resumes +=
+		    chld_counters.backend_resumes;
+		counter_pipes[pidx].counters.messages_dispatched +=
+		    chld_counters.messages_dispatched;
+		counter_pipes[pidx].counters.dispatch_wait_us_sum +=
+		    chld_counters.dispatch_wait_us_sum;
+		if (chld_counters.dispatch_wait_us_max >
+		    counter_pipes[pidx].counters.dispatch_wait_us_max)
+			counter_pipes[pidx].counters.dispatch_wait_us_max =
+			    chld_counters.dispatch_wait_us_max;
 	}
 
 	for (pidx = 0; pidx < mdrd_conf.prefork &&

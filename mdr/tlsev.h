@@ -136,12 +136,51 @@ struct tlsev {
 	struct tlsev_listener *listener;
 	uint64_t               id;
 	struct tlsev_fd        tfd;
-	int                    reads_paused;
-	int                    held;
 	int                    rcvlowat;
 	int                    tlswant;
+
+	/*
+	 * Reads are paused to cause backpressure. This is set after a partial
+	 * write to the raw socket after reading from our BIO, meaning the
+	 * TCP send buffer is full.
+	 */
+	int                    reads_paused;
+
+	/*
+	 * Caller requested that we pause reads. In effect this is like
+	 * reads_paused but is decided by the user if they wish to implement
+	 * their own throttling.
+	 */
+	int                    held;
+
+	/*
+	 * drain is set when we want to send all pending data to the peer
+	 * before closing.
+	 */
 	int                    drain;
+
+	/*
+	 * SSL_shutdown was called to issue a TLS close_notify. This means
+	 * we no longer have pending writes, besides the close_notify itself
+	 */
+	int                    ssl_shutdown;
+
+	/*
+	 * A shutdown(SHUT_WR) was issued on the socket. All that's left
+	 * is to wait for the read() == 0 from the client.
+	 */
+	int                    wr_closed;
+
+	/* peer_eof is set when we see the end of the stream from our peer */
+	int                    peer_eof;
+
 	struct timespec        last_used_at;
+
+	/*
+	 * closed is set when close() was called on the socket. That socket
+	 * is then added to a TAILQ to free up resources after we're done
+	 * doing I/O.
+	 */
 	int                    closed;
 	TAILQ_ENTRY(tlsev)     closed_entry;
 

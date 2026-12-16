@@ -366,18 +366,21 @@ tlsev_in(struct tlsev_listener *l, struct tlsev *t, struct xerr *e)
 	 */
 	char buf[TLSEV_IO_SIZE];
 
-	clock_gettime(CLOCK_MONOTONIC, &t->last_used_at);
-	if (idxdllist_move_head(&l->tlsev_store, t) == NULL)
-		xlog(LOG_ERR, NULL, "%s: idxdllist_move_head: returned NULL "
-		    "for fd %d", __func__, t->tfd.fd);
-
+	if (!t->drain) {
+		clock_gettime(CLOCK_MONOTONIC, &t->last_used_at);
+		if (idxdllist_move_head(&l->tlsev_store, t) == NULL)
+			xlog(LOG_ERR, NULL, "%s: idxdllist_move_head: "
+			    "returned NULL for fd %d", __func__, t->tfd.fd);
+	}
 again:
 	if ((r = read(t->tfd.fd, buf, sizeof(buf))) == -1) {
 		if (errno == EINTR)
 			goto again;
 		return XERRF(e, XLOG_ERRNO, errno, "read");
-	} else if (r == 0)
+	} else if (r == 0) {
+		t->peer_eof = 1;
 		return XERRF(e, XLOG_APP, XLOG_EOF, "read EOF");
+	}
 
 	l->counters.raw_bytes_in += r;
 	xlog(LOG_DEBUG, NULL, "%s: %d bytes read on fd %d",
@@ -396,7 +399,10 @@ again:
 			switch (r) {
 			case SSL_ERROR_WANT_READ:
 			case SSL_ERROR_WANT_WRITE:
+				return 0;
 			case SSL_ERROR_ZERO_RETURN:
+				t->peer_eof = 1;
+				tlsev_drain(t);
 				return 0;
 			case SSL_ERROR_SYSCALL:
 				return XERRF(e, XLOG_ERRNO,
@@ -440,7 +446,10 @@ again:
 				 * the case, we check for pending writes
 				 * in tlsev_ev_read() so that would be handled.
 				 */
+				return 0;
 			case SSL_ERROR_ZERO_RETURN:
+				t->peer_eof = 1;
+				tlsev_drain(t);
 				return 0;
 			default:
 				return XERRF(e, XLOG_SSL, r, "SSL_read");
@@ -451,8 +460,11 @@ again:
 		/*
 		 * client_msg_in_cb() must return >=0 when it needs more bytes
 		 * or -1 on error.
+		 * Once drain is called, just discard the application bytes,
+		 * we're shutting down.
 		 */
-		if (l->client_msg_in_cb(t, buf, r, &t->client_cb_data) == -1)
+		if (!t->drain &&
+		    l->client_msg_in_cb(t, buf, r, &t->client_cb_data) == -1)
 			return XERRF(e, XLOG_APP, XLOG_CALLBACK_ERR,
 			    "t->client_cb_data failed");
 	} while (SSL_pending(t->ssl) > 0 || BIO_pending(t->r));
@@ -722,11 +734,13 @@ tlsev_ev_read(struct tlsev_listener *l, struct tlsev *t)
 		}
 	}
 
+	/* We got EOF from the client */
 	if (r == -1) {
-		if (tlsev_outbufsz(t) > 0) {
+		if (!t->wr_closed) {
 			xlog(LOG_DEBUG, NULL, "%s: remote is shutting down "
-			    "but we have %zu bytes to send on fd %d",
-			    __func__, tlsev_outbufsz(t), t->tfd.fd);
+			    "but we yet to close fd %d for writing; "
+			    "%zu outgoing bytes pending",
+			    __func__, t->tfd.fd, tlsev_outbufsz(t));
 			tlsev_drain(t);
 		} else
 			tlsev_close(t);
@@ -754,8 +768,59 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 	 */
 	if (tlsev_outbufsz(t) == 0) {
 		if (t->drain) {
-			tlsev_close(t);
-			return 0;
+			if (!t->ssl_shutdown) {
+				/*
+				 * SSL_shutdown will add bytes to our
+				 * SSL object. Keep writes enabled and return;
+				 * we'll be back here later for completing the
+				 * shutdown for writes.
+				 */
+				t->ssl_shutdown = 1;
+				if (SSL_is_init_finished(t->ssl)) {
+					/*
+					 * Don't call SSL_shutdown during TLS
+					 * handshake.
+					 */
+					ERR_clear_error();
+					if (SSL_shutdown(t->ssl) < 0)
+						ERR_clear_error();
+					else if (tlsev_outbufsz(t) > 0)
+						return 0;
+					/*
+					 * If we have no pending bytes, we can
+					 * immediately fall through to SHUT_WR.
+					 */
+				}
+			}
+
+			/*
+			 * Shutdown writes. We may still have bytes to
+			 * read from the SSL channel so don't close the fd
+			 * yet.
+			 */
+			if (shutdown(t->tfd.fd, SHUT_WR) == -1) {
+				/*
+				 * We'll get ENOTCONN if we already closed
+				 * because our peer closed before us. Log it
+				 * in debug only.
+				 */
+				xlog_strerror((errno == ENOTCONN)
+				    ? LOG_DEBUG : LOG_ERR, errno,
+				    "%s: shutdown on fd %d",
+				    __func__, t->tfd.fd);
+				tlsev_close(t);
+				return -1;
+			}
+			t->wr_closed = 1;
+
+			/*
+			 * Lastly, if the peer already closed it end, we can
+			 * close the tlsev here.
+			 */
+			if (t->peer_eof) {
+				tlsev_close(t);
+				return -1;
+			}
 		}
 
 		xlog(LOG_DEBUG, NULL, "no pending bytes; disabling writes "
@@ -767,20 +832,22 @@ tlsev_ev_write(struct tlsev_listener *l, struct tlsev *t)
 			return -1;
 		}
 
-		if (t->reads_paused) {
+		if (t->reads_paused || (t->wr_closed && t->held)) {
 			/*
 			 * If reads were paused because we had pending data, we
 			 * can now resume them since we have nothing else to
 			 * send.
 			 */
 			t->reads_paused = 0;
+			if (t->wr_closed)
+				t->held = 0;
 			if (tlsev_reads_update(t) == -1) {
 				tlsev_close(t);
 				return -1;
 			}
 		}
 
-		if (l->outbuf_drained_cb != NULL)
+		if (!t->drain && l->outbuf_drained_cb != NULL)
 			l->outbuf_drained_cb(t, t->client_cb_data);
 	} else {
 		/*
@@ -1063,7 +1130,6 @@ tlsev_fd_set(struct tlsev_listener *l, struct tlsev_fd *tfd)
 	if (kevent(l->kq, ch, n, NULL, 0, NULL) == -1)
 		goto fail;
 #else
-	// TODO: validate
 	bzero(&ev, sizeof(ev));
 	if (tfd->evfilter & TLSEV_READ)
 		ev.events |= EPOLLIN;
@@ -1160,8 +1226,8 @@ tlsev_reply(struct tlsev *t, const unsigned char *buf, int len)
 {
 	int r;
 
-	if (t->closed) {
-		errno = EBADF;
+	if (t->closed || t->ssl_shutdown) {
+		errno = EPIPE;
 		return -1;
 	}
 
@@ -1208,8 +1274,8 @@ tlsev_drain(struct tlsev *t)
 	/*
 	 * With no buffered output, no write event would ever fire to
 	 * complete the drain. Arm writes so the next loop iteration
-	 * picks it up and closes. Closing here directly is not an
-	 * option since callers may still hold references to t.
+	 * picks it up and closes (with SSL_shutdown). Closing here directly is
+	 * not an option since callers may still hold references to t.
 	 */
 	if (tlsev_outbufsz(t) == 0) {
 		t->tfd.evfilter |= TLSEV_WRITE;
@@ -1373,11 +1439,15 @@ tlsev_poll(struct tlsev_listener *l)
 		}
 		if (l->shutdown_triggered && l->lsock_len > 0) {
 #ifdef __linux__
-			// TODO: only linux needs to stop accepting??
-			// We close them all right after, why do we need
-			// this?
-			// Is it because Linux will raise errors on each
-			// closed descriptor if we don't remove it beforehand?
+			/*
+			 * epoll registrations follow the open file
+			 * description, not the fd. Our listening sockets are
+			 * shared with other processes through fork(), so
+			 * close() alone would leave them registered and we
+			 * could get events for a closed (or reused)
+			 * descriptor. kqueue drops kevents on close(), so this
+			 * is Linux-only.
+			 */
 			if (l->accepting)
 				tlsev_toggle_listen(l, 0);
 #endif

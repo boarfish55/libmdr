@@ -107,6 +107,15 @@ struct listener_counters {
 	uint64_t              client_unholds;
 	uint64_t              backend_backoffs;
 	uint64_t              backend_resumes;
+
+	/*
+	 * Dispatch wait: time from a client message being fully received
+	 * to it being completely written to the backend, in microseconds.
+	 * Sum and count give the average; max is the worst case seen.
+	 */
+	uint64_t              messages_dispatched;
+	uint64_t              dispatch_wait_us_sum;
+	uint64_t              dispatch_wait_us_max;
 	struct tlsev_counters tlsev;
 };
 

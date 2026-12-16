@@ -5,6 +5,7 @@
  */
 #include <sys/param.h>
 #include <sys/queue.h>
+#include <sys/time.h>
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -32,6 +33,7 @@ struct client_msg {
 	ptrdiff_t                len;
 	char                    *buf;
 	size_t                   buf_sz;
+	struct timespec          complete_at;
 	TAILQ_ENTRY(client_msg)  entry;
 };
 
@@ -86,6 +88,27 @@ client_priq_cmp(const void *a1, const void *a2)
 }
 
 static void client_dequeue_msg(struct client *, struct client_msg *, int);
+
+/*
+ * Account for the time a message spent between being fully received
+ * and being completely written to the backend. This is the
+ * head-of-line delay clients see when the backend is busy.
+ */
+static void
+count_dispatch_wait(const struct client_msg *msg)
+{
+	struct timespec now, wait;
+	uint64_t        us;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	timespecsub(&now, &msg->complete_at, &wait);
+	us = (uint64_t)wait.tv_sec * 1000000 + wait.tv_nsec / 1000;
+
+	listener_counters.messages_dispatched++;
+	listener_counters.dispatch_wait_us_sum += us;
+	if (us > listener_counters.dispatch_wait_us_max)
+		listener_counters.dispatch_wait_us_max = us;
+}
 static int error_reply(struct tlsev *, enum mdr_err_code, const char *);
 
 static int
@@ -548,6 +571,7 @@ client_add_bytes(struct client *c, const char *buf, size_t n,
 	if (m->len >= sz_hdr) {
 		/* m->len will normally never exceed sz_hdr, but just in case */
 		m->complete = 1;
+		clock_gettime(CLOCK_MONOTONIC, &m->complete_at);
 		listener_counters.messages_in++;
 		if (idxheap_insert(&client_priq, c) == -1) {
 			if (errno != EEXIST)
@@ -722,6 +746,7 @@ client_dispatch_msg(void)
 	}
 
 	if (backend_sendbox.in_flight_msg != NULL) {
+		count_dispatch_wait(backend_sendbox.in_flight_msg);
 		free(backend_sendbox.in_flight_msg->buf);
 		free(backend_sendbox.in_flight_msg);
 		backend_sendbox.in_flight_msg = NULL;
