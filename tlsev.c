@@ -1108,7 +1108,7 @@ tlsev_fd_set(struct tlsev_listener *l, struct tlsev_fd *tfd)
 #endif
 	if (l == NULL || tfd == NULL) {
 		errno = EINVAL;
-		goto fail;
+		return -1;
 	}
 	if (tfd->evfilter == tfd->saved_evfilter)
 		return 0;
