@@ -1,0 +1,282 @@
+.\"
+.\" Copyright (C) 2026 Pascal Lalonde <plalonde@overnet.ca>
+.\"
+.\" SPDX-License-Identifier: ISC
+.\"
+.Dd $Mdocdate$
+.Dt MDR.SPEC 5
+.Os
+.Sh NAME
+.Nm mdr.spec
+.Nd mdr message spec registry
+.Sh DESCRIPTION
+An
+.Nm
+file declares the message specs known to programs linked against
+.Xr mdr 3 .
+It plays the same role for
+.Sy DCV
+identifiers that
+.Xr protocols 5
+plays for IP protocol numbers: a shared, system-wide mapping between
+numbers on the wire and names an operator can read.
+.Pp
+Specs are read at startup by
+.Fn mdr_load_specs ,
+which by default reads
+.Pa /etc/mdr.spec
+and then every
+.Pa *.spec
+file under
+.Pa /etc/mdr.spec.d ,
+in lexicographic order of their names.
+Files that do not end in
+.Pa .spec
+are ignored, so editor backups and package leftovers are skipped.
+Applications drop their own definitions into
+.Pa /etc/mdr.spec.d ,
+conventionally with a numeric prefix
+.Pq Pa 50-myapp.spec
+to make the load order explicit.
+.Pp
+Blank lines are ignored.
+A
+.Sq #
+begins a comment which runs to the end of the line, either on a line of
+its own or following an entry.
+The public registry uses a trailing comment on each domain declaration to
+record who owns the number.
+Fields are separated by spaces or tabs.
+Every other line is either a domain declaration or a spec entry.
+Every line must be terminated by a newline.
+.Ss Domain declarations
+.Bd -literal -offset indent
+domain <id> <label>
+.Ed
+.Pp
+.Ar id
+is a 32-bit hexadecimal domain number and
+.Ar label
+is the name that every spec in that domain must be prefixed with.
+A domain must be declared before any spec that uses it, either earlier in
+the same file or in a file loaded earlier.
+.Pp
+The same domain may be declared in more than one file provided the
+number and label match exactly, so a domain can be split across several
+drop-ins.
+Declaring it in every file that uses it is recommended: it keeps each
+file self-contained and independent of load order, and states which parts
+of the number space that file claims.
+Any other conflict is an error and aborts the load.
+.Pp
+Domains
+.Ad 0x00000000
+through
+.Ad 0x0000000f
+are reserved for
+.Sy mdr
+itself.
+.Pp
+Domains with the high bit set,
+.Ad 0x80000000
+and above, are reserved for private use.
+Numbers in that half are never assigned to distributed software, so a
+locally written program can take one without any risk of colliding with a
+domain that arrives later in a package.
+The base
+.Pa /etc/mdr.spec
+shipped with
+.Sy mdr
+is the public registry for the rest of the space.
+To have a domain recorded there, write to
+.Aq Mt plalonde@overnet.ca
+and provide an email address or a URL to list as its reference.
+.Ss Spec entries
+.Bd -literal -offset indent
+<domain>:<code>:<variant> <label> <fields>
+.Ed
+.Pp
+.Ar domain
+is a 32-bit hexadecimal number that must match a declared domain;
+.Ar code
+and
+.Ar variant
+are 16-bit hexadecimal numbers.
+Together they form the
+.Sy DCV
+that identifies the message on the wire.
+Hexadecimal values are written with a
+.Sq 0x
+prefix; the digits are case-insensitive.
+Writing them zero-padded to their full width keeps the file aligned and
+greppable.
+.Pp
+.Ar label
+is the message name.
+It must begin with the label of its domain, and the prefix must end on a
+component boundary: under a domain labelled
+.Ql mdr ,
+both
+.Ql mdr
+and
+.Ql mdr.ping
+are accepted but
+.Ql mdrd.bein
+is not.
+.Pp
+Labels must be unique across the whole registry.
+They can be resolved back to a spec with
+.Fn mdr_get_spec_by_label ,
+so a tool can accept a name where the wire carries a
+.Sy DCV .
+.Pp
+.Ar fields
+is a comma-separated list of field declarations, each of which is a type
+name optionally followed by
+.Sq \&:
+and a field label:
+.Bd -literal -offset indent
+u32:code,s:msg
+.Ed
+.Pp
+Field labels are for diagnostics only and do not appear on the wire; they
+may be omitted, in which case the field is unnamed.
+A message with no fields is written as a single
+.Sq \&- .
+.Pp
+A repeated sequence is written by bracketing its row template between
+.Sq \&[
+and
+.Sq \&] .
+Sequences may not be nested and must be balanced.
+The whole bracketed block counts as one field in the vectors passed to
+.Fn pmdr_pack
+and
+.Fn umdr_unpack ;
+see
+.Sx REPEATED SEQUENCES
+in
+.Xr mdr 3 .
+.Ss Types
+.Bl -tag -width "au8 au16 au32 au64" -compact
+.It Sy u8 u16 u32 u64
+Unsigned integers.
+.It Sy i8 i16 i32 i64
+Signed integers.
+.It Sy f32 f64
+Floating point.
+.It Sy s
+NUL-terminated string.
+.It Sy b
+Byte blob.
+A program packing one may reserve the space and fill it afterwards
+.Pq Dv MDR_RSVB in Xr mdr 3 ;
+that is a choice made at pack time and the field is still declared
+.Sy b
+here.
+.It Sy m
+Nested
+.Nm mdr
+message.
+.It Sy au8 au16 au32 au64
+Arrays of unsigned integers.
+.It Sy ai8 ai16 ai32 ai64
+Arrays of signed integers.
+.It Sy af32 af64
+Arrays of floating point values.
+.It Sy as
+Array of strings.
+.It Sy am
+Array of nested messages.
+.El
+.Sh FILES
+.Bl -tag -width "/etc/mdr.spec.d" -compact
+.It Pa /etc/mdr.spec
+Base registry, shipped with
+.Sy mdr .
+.It Pa /etc/mdr.spec.d
+Drop-in directory for application specs.
+.It Pa /etc/mdr.spec.d/README
+Summary of this page, installed for whoever opens the directory before
+the manual.
+.El
+.Pp
+Both paths are available to C as
+.Dv MDR_SPEC_PATH
+and
+.Dv MDR_SPEC_DIR .
+.Sh PRIVILEGE SEPARATION
+The registry is read from the filesystem, so a program that confines
+itself must still be able to reach it when
+.Fn mdr_load_specs
+runs.
+Load the specs before
+.Xr chroot 2 ,
+before dropping privileges, and before
+.Xr unveil 2
+or
+.Xr pledge 2
+close off the paths above.
+.Pp
+On
+.Ox ,
+.Xr unveil 2
+is preserved across
+.Xr execve 2 ,
+so a process spawned by a confined parent inherits its restrictions and
+must have both paths unveiled for reading even though it opens them
+itself.
+.Xr mdrd 8
+does this for its back-ends automatically; see
+.Xr mdrd.conf 5 .
+.Sh EXAMPLES
+A drop-in declaring a small application domain:
+.Bd -literal -offset indent
+# /etc/mdr.spec.d/50-myapp.spec
+
+domain 0x12345678 my    # Ref.: https://example.com/myapp
+
+# Domain:Code:Variant Label Spec
+0x12345678:0x0001:0x0000 my.login s:user,b:token,au32:capabilities
+0x12345678:0x0002:0x0000 my.login_ok u64:session_id
+0x12345678:0x0002:0x0001 my.login_ok.wmsg u64:session_id,s:msg
+0x12345678:0x0003:0x0000 my.ping -
+0x12345678:0x0004:0x0000 my.table u32:generation,[u32:id,s:name]
+.Ed
+.Sh DIAGNOSTICS
+Parse errors name the file and line and are reported through the
+callback passed to
+.Fn mdr_load_specs ,
+or on
+.Xr stderr 3
+if none was given.
+Any error aborts the load;
+.Fn mdr_load_specs
+returns
+.Dv MDR_FAIL
+and the registry must not be used.
+.Pp
+A duplicate
+.Sy DCV
+or a duplicate label is an error rather than an override.
+Two definitions of one
+.Sy DCV
+would let two programs decode the same bytes differently, which is worth
+failing loudly at startup instead of discovering on the wire.
+There is no way for a drop-in to replace a spec declared by another file.
+.Sh SEE ALSO
+.Xr mdr 3 ,
+.Xr mdrd.conf 5 ,
+.Xr protocols 5 ,
+.Xr services 5 ,
+.Xr mdrd 8
+.Sh HISTORY
+The
+.Nm
+format first appeared in
+.Sy mdr
+1.0.0 .
+Earlier versions defined specs in C, through
+.Fn mdr_register_spec .
+.Sh AUTHORS
+.An Pascal Lalonde Aq Mt plalonde@overnet.ca

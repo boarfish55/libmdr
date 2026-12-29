@@ -7,6 +7,8 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <ctype.h>
 #include <err.h>
 #include <fcntl.h>
@@ -21,8 +23,17 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <mdr/mdr.h>
+#include <mdr/mdrd.h>
 
 #define PROGRAM "mdrfserve"
+
+/*
+ * mdrd rejects client messages larger than its max_client_msg_size and
+ * never sends anything larger than max_backend_msg_size, both counting
+ * the MDR header. We assume the server runs with the defaults.
+ */
+#define MAX_SEND_MSG_SIZE MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT
+#define MAX_RECV_MSG_SIZE MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT
 
 int insecure = 0;
 int overwrite = 0;
@@ -33,8 +44,30 @@ static void
 usage()
 {
 	printf(PROGRAM ": [-hi] "
-	    "[-B <rcvbuf>] [-k <key> -c <cert> -C <capath>] "
-	    "<src> <dst>\n");
+	    "[-B <rcvbuf>] [-r <registry>] "
+	    "[-k <key> -c <cert> -C <capath>] "
+	    "<src> <dst>\n"
+	    "\n"
+	    "  -r           spec file or directory to load instead of "
+	    "the default;\n"
+	    "               repeat to load several, in lexicographic "
+	    "order\n");
+}
+
+/*
+ * Print elapsed time, size and throughput for a finished transfer.
+ */
+static void
+print_status(const struct timespec *start, uint64_t bytes)
+{
+	struct timespec now;
+	double          secs;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	secs = (double)(now.tv_sec - start->tv_sec) +
+	    (double)(now.tv_nsec - start->tv_nsec) / 1e9;
+	fprintf(stderr, "%" PRIu64 " bytes in %.3fs (%.0f bytes/s)\n",
+	    bytes, secs, (secs > 0) ? bytes / secs : 0);
 }
 
 static void
@@ -75,13 +108,14 @@ get(BIO *b, const char *src, const char *dst)
 	int              fd, r;
 	struct pmdr      pm;
 	struct pmdr_vec  pv[1];
-	char             pbuf[16384];
+	char             pbuf[MAX_SEND_MSG_SIZE];
 	struct umdr      um;
 	struct umdr_vec  uv[3];
-	char             ubuf[16384];
+	char             ubuf[MAX_RECV_MSG_SIZE];
 	off_t            fsize;
 	off_t            offset;
 	struct timespec  ts = { get_delay / 1000, (get_delay % 1000) * 1000000};
+	struct timespec  start;
 
 	fd = open(dst, O_CREAT|O_WRONLY|O_TRUNC, 0666);
 	if (fd == -1)
@@ -119,6 +153,7 @@ get(BIO *b, const char *src, const char *dst)
 	if (get_delay > 0)
 		nanosleep(&ts, NULL);
 
+	clock_gettime(CLOCK_MONOTONIC, &start);
 	for (offset = 0; offset < fsize; offset += r) {
 		r = mrecv(b, ubuf, sizeof(ubuf));
 		if (umdr_init(&um, ubuf, r, MDR_FNONE) == MDR_FAIL)
@@ -147,6 +182,7 @@ again:
 			err(1, "write");
 		}
 	}
+	print_status(&start, offset);
 
 	close(fd);
 }
@@ -157,13 +193,15 @@ put(BIO *b, const char *src, const char *dst)
 	int              fd, r;
 	struct pmdr      pm;
 	struct pmdr_vec  pv[3];
-	char             pbuf[16384];
+	char             pbuf[MAX_SEND_MSG_SIZE];
 	struct umdr      um;
 	struct umdr_vec  uv[3];
-	char             ubuf[16384];
-	char             buf[12288];
+	char             ubuf[MAX_RECV_MSG_SIZE];
+	void            *rdst;
+	uint64_t         chunk_sz;
 	struct stat      st;
 	off_t            offset;
+	struct timespec  start;
 
 	fd = open(src, O_RDONLY);
 	if (fd == -1)
@@ -198,23 +236,41 @@ put(BIO *b, const char *src, const char *dst)
 		errx(1, "%s: unknown message", __func__);
 	}
 
+	clock_gettime(CLOCK_MONOTONIC, &start);
+
+	/* For an empty file, the server's first OK completes the PUT. */
+	if (st.st_size == 0) {
+		print_status(&start, 0);
+		close(fd);
+		return;
+	}
+
 	for (offset = 0; offset < st.st_size; offset += r) {
-		r = read(fd, buf, sizeof(buf));
+		/*
+		 * Read straight into the reserved bytes field, using
+		 * whatever room is left after the header and the
+		 * 8-byte length prefix.
+		 */
+		pmdr_init(&pm, pbuf, sizeof(pbuf), MDR_FNONE);
+		if (pmdr_pack_begin(&pm, mdr_msg_fileserve_bytes) == MDR_FAIL)
+			err(1, "pmdr_pack_begin");
+		chunk_sz = MIN(pmdr_avail(&pm) - sizeof(uint64_t),
+		    (uint64_t)(st.st_size - offset));
+		if (pmdr_pack_rsvb_begin(&pm, &rdst, chunk_sz) == MDR_FAIL)
+			err(1, "pmdr_pack_rsvb_begin");
+read_again:
+		r = read(fd, rdst, chunk_sz);
 		if (r == -1) {
-			if (errno == EINTR) {
-				r = 0;
-				continue;
-			}
+			if (errno == EINTR)
+				goto read_again;
 			err(1, "read");
 		}
 		if (r == 0)
 			break;
-		pmdr_init(&pm, pbuf, sizeof(pbuf), MDR_FNONE);
-		pv[0].type = MDR_B;
-		pv[0].v.b.bytes = buf;
-		pv[0].v.b.sz = r;
-		if (pmdr_pack(&pm, mdr_msg_fileserve_bytes, pv, 1) == MDR_FAIL)
-			err(1, "pmdr_pack");
+		if (pmdr_pack_rsvb_finish(&pm, r) == MDR_FAIL)
+			err(1, "pmdr_pack_rsvb_finish");
+		if (pmdr_pack_finish(&pm) == MDR_FAIL)
+			err(1, "pmdr_pack_finish");
 		msend(b, &pm);
 	}
 	if (offset < st.st_size)
@@ -234,6 +290,7 @@ put(BIO *b, const char *src, const char *dst)
 	default:
 		errx(1, "%s: unknown message", __func__);
 	}
+	print_status(&start, offset);
 
 	close(fd);
 }
@@ -248,6 +305,7 @@ do_tls(int op_put, const char *host, uint16_t port, const char *src,
 	SSL     *ssl;
 	char     target[NI_MAXHOST + NI_MAXSERV];
 	int      fd;
+	int      nodelay = 1;
 
 	if ((ctx = SSL_CTX_new(TLS_client_method())) == NULL)
 		ssl_err();
@@ -294,8 +352,17 @@ do_tls(int op_put, const char *host, uint16_t port, const char *src,
 	if (BIO_do_connect(b) <= 0)
 		ssl_err();
 
+	fd = BIO_get_fd(b, NULL);
+
+	/*
+	 * Each message is written as whole TLS records; don't let Nagle
+	 * hold back the tail of a message while waiting on a delayed ACK.
+	 */
+	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+	    &nodelay, sizeof(nodelay)) == -1)
+		err(1, "setsockopt");
+
 	if (rcvbuf > 0) {
-		fd = BIO_get_fd(b, NULL);
 		if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
 		    &rcvbuf, sizeof(rcvbuf)) == -1)
 			err(1, "setsockopt");
@@ -325,12 +392,20 @@ main(int argc, char **argv)
 	char           host[NI_MAXHOST + NI_MAXSERV];
 	int            op_put;
 	uint16_t       port = 9792;
+	char         **specs;
+	int            nspecs = 0;
 
-	while ((opt = getopt(argc, argv, "hk:c:C:B:ip:oD:")) != -1) {
+	if ((specs = calloc(argc + 1, sizeof(char *))) == NULL)
+		err(1, "calloc");
+
+	while ((opt = getopt(argc, argv, "hk:c:C:B:ip:oD:r:")) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
 			exit(0);
+		case 'r':
+			specs[nspecs++] = optarg;
+			break;
 		case 'k':
 			key_path = optarg;
 			break;
@@ -366,8 +441,9 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-		err(1, "mdr_register_builtin_specs");
+	if (mdr_load_specs((nspecs > 0) ? specs : NULL, NULL) == MDR_FAIL)
+		errx(1, "failed to load the mdr spec registry");
+	free(specs);
 
 	if ((p = strchr(argv[optind], ':'))) {
 		op_put = 0;
@@ -386,6 +462,6 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return 0;
 }

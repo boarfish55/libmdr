@@ -1,6 +1,6 @@
 CC = cc
 EXTRA_CFLAGS =
-VERSION = 0.11.1
+VERSION = 1.0.0
 VERSION_MAJOR != echo ${VERSION} | cut -d. -f 1
 CFLAGS = -Wall -Wmissing-prototypes -g ${EXTRA_CFLAGS}
 INCLUDES = -I.
@@ -13,16 +13,17 @@ SRCS = mdr.c mdrc.c mdrfserve.c mdr_mdrd.c mdr_tests.c flatconf.c idxheap.c \
        idxdllist.c tlsev.c util.c xlog.c
 
 MDR_LIBOBJS = mdr.pic.o mdr_mdrd.pic.o tlsev.pic.o idxheap.pic.o \
-	      idxdllist.pic.o util.pic.o xlog.pic.o
-MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o util.o xlog.o
+	      idxdllist.pic.o util.pic.o xlog.pic.o mdr_reg.pic.o
+MDR_AROBJS = mdr.o mdr_mdrd.o tlsev.o idxheap.o util.o xlog.o mdr_reg.o
 MDRD_OBJS = mdrd.o idxheap.o idxdllist.o flatconf.o mdr.o mdr_mdrd.o mdrd_client.o \
-	    tlsev.o util.o xlog.o
-MDRC_OBJS = mdrc.o mdr.o
-MDRFSERVE_OBJS = mdrfserve.o mdr.o
-BE_ECHO_OBJS = mdrd_backend_echo.o idxdllist.o mdr.o mdr_mdrd.o xlog.o util.o
+	    tlsev.o util.o xlog.o mdr_reg.o
+MDRC_OBJS = mdrc.o mdr.o mdr_reg.o util.o xlog.o
+MDRFSERVE_OBJS = mdrfserve.o mdr.o mdr_reg.o util.o xlog.o
+BE_ECHO_OBJS = mdrd_backend_echo.o idxdllist.o mdr.o mdr_mdrd.o xlog.o util.o \
+	       mdr_reg.o
 BE_FILESERVE_OBJS = mdrd_backend_fileserve.o idxdllist.o mdr.o mdr_mdrd.o xlog.o \
-		    util.o
-MDR_TESTS_OBJS = mdr_tests.o mdr.o util.o xlog.o
+		    util.o mdr_reg.o
+MDR_TESTS_OBJS = mdr_tests.o mdr.o util.o xlog.o mdr_reg.o
 XLOG_TESTS_OBJS = xlog_tests.o xlog.o
 
 all: .depend mdrc mdrfserve mdr_tests xlog_tests mdrd mdrd_backend_echo \
@@ -56,6 +57,9 @@ libmdr.so.${VERSION}: ${MDR_LIBOBJS}
 
 flatconf.c: flatconf.y mdr/flatconf.h
 	${YACC} -p flatconf_yy -o flatconf.c flatconf.y
+
+mdr_reg.c: mdr_reg.y mdr_reg.h
+	${YACC} -p mdr_reg_yy -o mdr_reg.c mdr_reg.y
 
 mdr_tests: ${MDR_TESTS_OBJS}
 	${CC} ${CFLAGS} ${MDR_TESTS_OBJS} ${LIBS} -o $@
@@ -91,6 +95,7 @@ install: all
 	install -d -o root -g bin -m 0755 ${PREFIX}/lib
 	install -d -o root -g bin -m 0755 ${PREFIX}/libexec/libmdr
 	install -d -o root -g bin -m 0755 ${PREFIX}/share/doc/libmdr
+	install -d -o root -g bin -m 0755 ${PREFIX}/man/man1
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man3
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man5
 	install -d -o root -g bin -m 0755 ${PREFIX}/man/man8
@@ -107,6 +112,8 @@ install: all
 	install -o root -g bin -m 0444 README.md ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 LICENSE ${PREFIX}/share/doc/libmdr/
 	install -o root -g bin -m 0444 mdrd.conf.sample ${PREFIX}/share/doc/libmdr/
+	install -o root -g bin -m 0444 mdr.spec ${PREFIX}/share/doc/libmdr/
+	install -o root -g bin -m 0444 man/*.1 ${PREFIX}/man/man1/
 	install -o root -g bin -m 0444 man/*.3 ${PREFIX}/man/man3/
 	install -o root -g bin -m 0444 man/*.5 ${PREFIX}/man/man5/
 	install -o root -g bin -m 0444 man/*.8 ${PREFIX}/man/man8/

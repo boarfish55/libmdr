@@ -76,14 +76,17 @@ subcommand reports the following
 level counters for each worker, and again summed in the
 .Sy global
 block.
-All are deltas accumulated since the previous
-.Cm stat ,
-except
+All are cumulative since the daemon started, including across worker
+restarts, so a monitoring system can compute rates from the difference
+between two readings.
+The exceptions are
+.Va dispatch_wait_us_max ,
+which is the largest value seen since startup, and
 .Va restarts ,
-which is a running total kept by the parent and appears only in the
+which appears only in the
 .Sy global
 block.
-.Bl -tag -width "backend_backoffs"
+.Bl -tag -width "dispatch_wait_us_max"
 .It Va messages_in
 Complete application messages assembled from clients, counted on full
 receipt and before the domain check, so a message counted here may still
@@ -100,21 +103,36 @@ Back-end responses delivered to clients.
 .It Va client_holds
 Times a client's reads were paused because its queued not-yet-forwarded
 bytes exceeded
-.Sy max_queued_bytes ,
+.Sy max_recv_queue_size ,
 applying back-pressure to the client's incoming direction.
 .It Va client_unholds
 Times such a hold was released after the queue drained back below half
 of
-.Sy max_queued_bytes .
+.Sy max_recv_queue_size .
 .It Va backend_backoffs
 Times the back-end was told to stop sending for a client
 .Pq an Sy MDR_DCV_MDRD_BEBACKOFF No message
 because that client's outgoing buffer exceeded
-.Sy max_queued_bytes .
+.Sy max_send_queue_size .
 .It Va backend_resumes
 Times the back-end was told it could resume
 .Pq an Sy MDR_DCV_MDRD_BERESUME No message
 after that outgoing buffer drained.
+.It Va messages_dispatched
+Client messages completely written to the back-end.
+.It Va dispatch_wait_us_sum
+Total time, in microseconds, that dispatched messages spent between
+being fully received from the client and being completely written to the
+back-end.
+Since a worker has a single back-end that processes one message at a
+time, this is the head-of-line delay its clients see when the back-end
+is busy.
+The average wait over an interval is the difference in
+.Va dispatch_wait_us_sum
+divided by the difference in
+.Va messages_dispatched .
+.It Va dispatch_wait_us_max
+Longest single dispatch wait, in microseconds, since the daemon started.
 .It Va restarts
 Global only: number of times the parent respawned a worker that exited.
 .El

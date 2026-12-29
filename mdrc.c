@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: ISC
  */
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <ctype.h>
 #include <err.h>
 #include <getopt.h>
@@ -16,6 +18,20 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <mdr/mdr.h>
+#include <mdr/util.h>
+
+/*
+ * An operand may begin with '-' for negative values of i8, i16, f32, etc.
+ * BSD getopt() follows POSIX in that processing stops as soon as it runs into
+ * a non-option argument. GNU getopt however reorders argv so that all
+ * non-options are at the end, so we restore POSIX behavior with '+'.
+ * See getopt(3).
+ */
+#ifdef __OpenBSD__
+#define MDRC_OPTSTRING "hdit:k:c:C:n:D:B:r:S:A:T:"
+#else
+#define MDRC_OPTSTRING "+hdit:k:c:C:n:D:B:r:S:A:T:"
+#endif
 
 const char            *program = "mdrc";
 const struct mdr_spec *m_spec;
@@ -29,124 +45,110 @@ int rcvbuf = 0;
 static void
 usage()
 {
-	printf("%s: [-dhi] [-n <repeat>] [-t <tls target|->] "
-	    "[-B <rcvbuf>] "
-	    "[-k <key> -c <cert>] "
-	    "<send domain:code:varian> <format> <args>\n", program);
+	printf("usage: %s [-hi] [-A acct_id] [-B rcvbuf] [-C ca_file] "
+	    "[-c cert_file]\n"
+	    "            [-D delay_ms] [-k key_file] [-n count] "
+	    "[-r spec_path]\n"
+	    "            [-S stream_id] [-T trace_id] "
+	    "[-t host:port | -t -]\n"
+	    "            <label|domain:code:variant> [format [arg ...]]\n"
+	    "       %s [-r spec_path] -\n"
+	    "\n"
+	    "  <label>      message label from the spec registry, "
+	    "e.g. mdr.error\n"
+	    "  <d:c:v>      message DCV, decimal or 0x-prefixed hex\n"
+	    "  [format]     ':'-separated field types, one per field: "
+	    "u8-u64, i8-i64,\n"
+	    "               f32, f64, s, b (hex) or m (hex, packed "
+	    "message); omit it\n"
+	    "               (or pass '-') for a message with no fields\n"
+	    "  -A           set the accounting ID, decimal or 0x-prefixed "
+	    "hex\n"
+	    "  -B           socket receive buffer size (SO_RCVBUF)\n"
+	    "  -C           CA file to verify the server against, instead "
+	    "of the\n"
+	    "               system default\n"
+	    "  -c           client certificate (PEM); needs -k\n"
+	    "  -D           send one byte at a time, sleeping this many "
+	    "ms after each\n"
+	    "  -h           print this help\n"
+	    "  -i           do not verify the server certificate\n"
+	    "  -k           client private key (PEM); needs -c\n"
+	    "  -n           send the message this many times\n"
+	    "  -r           spec file or directory to load instead of "
+	    "the default;\n"
+	    "               repeat to load several, in lexicographic "
+	    "order\n"
+	    "  -S           set the stream ID, decimal or 0x-prefixed hex\n"
+	    "  -T           set the 16-byte trace ID, as 32 hex digits; "
+	    "the bytes may\n"
+	    "               be written plain, 0x-prefixed, or each one "
+	    "prefixed by 'x'\n"
+	    "  -t           send over TLS to host:port and print the "
+	    "reply; '-' writes\n"
+	    "               the packed message to standard output "
+	    "instead\n"
+	    "\n"
+	    "Without -t, the packed message is only printed. A single '-' "
+	    "in place\n"
+	    "of the message reads messages from standard input and prints "
+	    "them.\n",
+	    program, program);
 }
 
-static void
-make_spec(uint32_t domain, uint16_t code, uint16_t variant,
-    const char *spec, int count)
+static uint64_t
+parse_u64(const char *s, uint64_t max, const char *what)
 {
-	char            spbuf[22];
-	const char     *p, *prev;
-	int             finish = 0, i;
-	struct mdr_def *def;
-	uint64_t        bits;
-	char           *end;
-
-	def = malloc(sizeof(struct mdr_def) + count + 1);
-	if (def == NULL)
-		err(1, "malloc");
-
-	def->dcv = MDR_DCV(domain, code, variant);
-	def->label = "mdrc.custom";
-	bzero(def->types, count);
-	def->types[count] = MDR_LAST;
+	unsigned long long  ull;
+	char               *end;
 
 	/*
-	 * Possible types in spec:
-	 *   u8, u16, u32, u64
-	 *   i8, i16, i32, i64
-	 *   bN, sN
+	 * strtoull() accepts a leading minus sign and negates the result.
 	 */
-	for (p = spec, prev = spec, i = 0; !finish && i < count; p++) {
-		if (*p == '\0')
-			finish = 1;
+	if (*s == '-')
+		errx(1, "invalid %s: %s", what, s);
 
-		if (*p != ':' && *p != '\0')
-			continue;
+	errno = 0;
+	ull = strtoull(s, &end, 0);
+	if (errno != 0 || end == s || *end != '\0')
+		errx(1, "invalid %s: %s", what, s);
+	if (ull > max)
+		errx(1, "%s out of range: %s", what, s);
+	return ull;
+}
 
-		if (strlcpy(spbuf, prev,
-		    (((p - prev) + 1) < sizeof(spbuf))
-		    ? ((p - prev) + 1)
-		    : sizeof(spbuf)) >= sizeof(spbuf))
-			errx(1, "invalid format spec");
+static const struct mdr_spec *
+lookup_spec(char *msgcode)
+{
+	const struct mdr_spec *spec;
+	uint32_t               domain;
+	uint16_t               code, variant;
+	char                  *p;
 
-		if (strcmp(spbuf, "m") == 0) {
-			def->types[i] = MDR_M;
-		} else if (strcmp(spbuf, "b") == 0) {
-			def->types[i] = MDR_B;
-		} else if (strcmp(spbuf, "s") == 0) {
-			def->types[i] = MDR_S;
-		} else if (spbuf[0] == 'u' || spbuf[0] == 'i') {
-			if (strlen(spbuf) < 2)
-				errx(1, "invalid format spec");
-
-			errno = 0;
-			bits = strtoull(spbuf + 1, &end, 10);
-			if (errno || *end != '\0')
-				errx(1, "invalid format spec");
-
-			switch (bits) {
-			case 8:
-				if (spbuf[0] == 'i')
-					def->types[i] = MDR_I8;
-				else
-					def->types[i] = MDR_U8;
-				break;
-			case 16:
-				if (spbuf[0] == 'i')
-					def->types[i] = MDR_I16;
-				else
-					def->types[i] = MDR_U16;
-				break;
-			case 32:
-				if (spbuf[0] == 'i')
-					def->types[i] = MDR_I32;
-				else
-					def->types[i] = MDR_U32;
-				break;
-			case 64:
-				if (spbuf[0] == 'i')
-					def->types[i] = MDR_I64;
-				else
-					def->types[i] = MDR_U64;
-				break;
-			default:
-				errx(1, "invalid format spec");
-			}
-		} else if (spbuf[0] == 'f') {
-			if (strlen(spbuf) < 3)
-				errx(1, "invalid format spec");
-
-			errno = 0;
-			bits = strtoull(spbuf + 1, &end, 10);
-			if (errno || *end != '\0')
-				errx(1, "invalid format spec");
-
-			switch (bits) {
-			case 32:
-				def->types[i] = MDR_F32;
-				break;
-			case 64:
-				def->types[i] = MDR_F64;
-				break;
-			default:
-				errx(1, "invalid format spec");
-			}
-		} else {
-			/* Unknown type specifier */
-			errx(1, "invalid format spec");
-		}
-		prev = p + 1;
-		i++;
+	if (strchr(msgcode, ':') == NULL) {
+		if ((spec = mdr_get_spec_by_label(msgcode)) == NULL)
+			errx(1, "message \"%s\" not found in registry",
+			    msgcode);
+		return spec;
 	}
 
-	if ((m_spec = mdr_register_spec(def)) == NULL)
-		err(1, "mdr_register_spec");
-	free(def);
+	if ((p = strtok(msgcode, ":")) == NULL)
+		errx(1, "invalid message id");
+	domain = parse_u64(p, UINT32_MAX, "domain");
+
+	if ((p = strtok(NULL, ":")) == NULL)
+		errx(1, "invalid message id");
+	code = parse_u64(p, UINT16_MAX, "code");
+
+	if ((p = strtok(NULL, ":")) == NULL)
+		errx(1, "invalid message id");
+	variant = parse_u64(p, UINT16_MAX, "variant");
+
+	spec = mdr_get_spec(mdr_mkdcv(domain, code, variant));
+	if (spec == NULL)
+		errx(1, "message (0x%08x:0x%04x:0x%04x) not found in registry",
+		    domain, code, variant);
+	return spec;
 }
 
 static void
@@ -155,15 +157,14 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 	int               finish = 0;
 	const char       *p, *prev;
 	char             *end;
-	char              bytes[1024];
-	const char       *bytes_p;
+	uint8_t           bytes[1024];
 	const char      **a;
-	char              b;
 	uint64_t          bits;
 	uint64_t          u64;
 	int64_t           i64;
 	float             f32;
 	double            f64;
+	uint64_t          sz;
 	int               i;
 	struct pmdr_vec   pv[count];
 	int               pvi = 0;
@@ -182,7 +183,8 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 	 * Possible types in spec:
 	 *   u8, u16, u32, u64
 	 *   i8, i16, i32, i64
-	 *   bN, sN
+	 *   f32, f64
+	 *   b, s, m
 	 */
 	for (p = spec, prev = spec, a = args;
 	    !finish && a - args < count; p++) {
@@ -192,78 +194,36 @@ pack(struct pmdr *m, const char *spec, const char **args, int count)
 		if (*p != ':' && *p != '\0')
 			continue;
 
-		if (strlcpy(spbuf, prev,
-		    (((p - prev) + 1) < sizeof(spbuf))
-		    ? ((p - prev) + 1)
-		    : sizeof(spbuf)) >= sizeof(spbuf))
+		/*
+		 * strlcpy() reports the length of the whole source, which
+		 * here is the rest of the format, so the token length has
+		 * to be checked on its own.
+		 */
+		if ((size_t)(p - prev) >= sizeof(spbuf))
 			errx(1, "invalid format spec");
+		memcpy(spbuf, prev, p - prev);
+		spbuf[p - prev] = '\0';
 
 		if (strcmp(spbuf, "m") == 0) {
-			for (i = 0, bytes_p = *a;
-			    *bytes_p != '\0' && i < sizeof(bytes); i++) {
-				if (*bytes_p++ != 'x')
-					errx(1, "invalid value");
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] = (b - '0') << 4;
-				else
-					bytes[i] = (b - 'a' + 10) << 4;
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] |= (b - '0');
-				else
-					bytes[i] |= (b - 'a' + 10);
-			}
-			if ((subm_bytes[pvi] = malloc(i)) == NULL)
+			if ((sz = hex2bin(bytes, sizeof(bytes), *a)) == -1)
+				errx(1, "hex2bin");
+			if ((subm_bytes[pvi] = malloc(sz)) == NULL)
 				err(1, "malloc");
-			memcpy(subm_bytes[pvi], bytes, i);
-			if (pmdr_init(&subm[pvi], subm_bytes[pvi], i, MDR_FNONE)
-			    == MDR_FAIL)
+			memcpy(subm_bytes[pvi], bytes, sz);
+			if (pmdr_init(&subm[pvi], subm_bytes[pvi],
+			    sz, MDR_FNONE) == MDR_FAIL)
 				err(1, "umdr_init");
 			pv[pvi].type = MDR_M;
 			pv[pvi].v.pmdr = &subm[pvi];
 		} else if (strcmp(spbuf, "b") == 0) {
-			for (i = 0, bytes_p = *a;
-			    *bytes_p != '\0' && i < sizeof(bytes); i++) {
-				if (*bytes_p++ != 'x')
-					errx(1, "invalid value");
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] = (b - '0') << 4;
-				else
-					bytes[i] = (b - 'a' + 10) << 4;
-
-				b = tolower(*bytes_p++);
-				if (!((b >= '0' && b <= '9') ||
-				    (b >= 'a' && b <= 'f')))
-					errx(1, "invalid value");
-
-				if (b >= '0' && b <= '9')
-					bytes[i] |= (b - '0');
-				else
-					bytes[i] |= (b - 'a' + 10);
-			}
-			if ((subm_bytes[pvi] = malloc(i)) == NULL)
+			if ((sz = hex2bin(bytes, sizeof(bytes), *a)) == -1)
+				errx(1, "hex2bin");
+			if ((subm_bytes[pvi] = malloc(sz)) == NULL)
 				err(1, "malloc");
-			memcpy(subm_bytes[pvi], bytes, i);
+			memcpy(subm_bytes[pvi], bytes, sz);
 			pv[pvi].type = MDR_B;
 			pv[pvi].v.b.bytes = subm_bytes[pvi];
-			pv[pvi].v.b.sz = i;
+			pv[pvi].v.b.sz = sz;
 		} else if (strcmp(spbuf, "s") == 0) {
 			pv[pvi].type = MDR_S;
 			pv[pvi].v.s = *a;
@@ -401,6 +361,7 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 	SSL             *ssl;
 	int              i, j, r, len;
 	int              fd;
+	int              nodelay = 1;
 	char            *buf, *p;
 	size_t           buf_sz;
 	struct umdr      reply;
@@ -457,8 +418,17 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 	if (BIO_do_connect(b) <= 0)
 		ssl_err();
 
+	fd = BIO_get_fd(b, NULL);
+
+	/*
+	 * Each request is written as whole TLS records; don't let Nagle
+	 * hold back the tail of a message while waiting on a delayed ACK.
+	 */
+	if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+	    &nodelay, sizeof(nodelay)) == -1)
+		err(1, "setsockopt");
+
 	if (rcvbuf > 0) {
-		fd = BIO_get_fd(b, NULL);
 		if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
 		    &rcvbuf, sizeof(rcvbuf)) == -1)
 			err(1, "setsockopt");
@@ -471,7 +441,8 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 		if (i > 0)
 			printf("\n");
 		printf("Sent:\n");
-		pmdr_print(stdout, m);
+		if (pmdr_print(stdout, m) == MDR_FAIL)
+			warn("pmdr_print");
 
 		if (delay == 0) {
 			if ((r = BIO_write(b, pmdr_buf(m), pmdr_size(m))) == -1)
@@ -503,7 +474,12 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 			 * We re-init everytime in case our buffer
 			 * moved after realloc() below.
 			 */
-			if (umdr_init(&reply, buf, len, MDR_FNONE)
+			/*
+			 * MDR_FALL: this is a debugging client, so accept
+			 * and display whatever features a message carries
+			 * rather than rejecting it.
+			 */
+			if (umdr_init(&reply, buf, len, MDR_FALL)
 			    == MDR_FAIL) {
 				if (errno == EAGAIN)
 					continue;
@@ -521,9 +497,11 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 			if (buf == NULL)
 				err(1, "realloc");
 		}
-		printf("\nReceived:\n");
-		umdr_print(stdout, &reply);
+		printf("Received:\n");
+		if (umdr_print(stdout, &reply) == MDR_FAIL)
+			warn("umdr_print");
 		free(buf);
+		printf("\n");
 	}
 	pmdr_free(m);
 	BIO_free_all(b);
@@ -533,48 +511,64 @@ do_tls(struct pmdr *m, const char *target, const char *key_path,
 static void
 do_stdin()
 {
-	int          r, len;
+	ssize_t      r;
 	char        *buf;
-	size_t       buf_sz;
+	size_t       buf_sz = 4096, len = 0;
+	uint64_t     msg_sz;
 	struct umdr  reply;
 
+	if ((buf = malloc(buf_sz)) == NULL)
+		err(1, "malloc");
+
 	for (;;) {
-		buf_sz = 4096;
-		if ((buf = malloc(buf_sz)) == NULL)
-			err(1, "malloc");
-		for (len = 0;;) {
-			r = read(0, buf + len, buf_sz - len);
-			if (r == -1)
-				err(1, "read");
-
-			if (r == 0) {
-				free(buf);
-				return;
-			}
-
-			len += r;
-			if (umdr_init(&reply, buf, len, MDR_FNONE)
+		/*
+		 * A single read() may return several messages, or the tail
+		 * of one and the head of the next, so decode every complete
+		 * message in the buffer and keep whatever is left over for
+		 * the next read.
+		 */
+		while (len > 0) {
+			/*
+			 * MDR_FALL: this is a debugging client, so accept
+			 * and display whatever features a message carries
+			 * rather than rejecting it.
+			 */
+			if (umdr_init(&reply, buf, len, MDR_FALL)
 			    == MDR_FAIL) {
 				if (errno == EAGAIN)
-					continue;
-				else
-					err(1, "mdr_init_unpack");
+					break;
+				err(1, "umdr_init");
 			}
-			if (!umdr_pending(&reply))
+			msg_sz = umdr_size(&reply);
+			if (umdr_pending(&reply)) {
+				if (msg_sz <= buf_sz)
+					break;
+				if (msg_sz >= INT_MAX)
+					errx(1, "payload too large for "
+					    "receiving");
+				if ((buf = realloc(buf, msg_sz)) == NULL)
+					err(1, "realloc");
+				buf_sz = msg_sz;
 				break;
-			if (buf_sz >= umdr_size(&reply))
-				continue;
-			if (umdr_size(&reply) >= INT_MAX)
-				errx(1, "payload too large for receiving");
-			buf = realloc(buf, umdr_size(&reply));
-			if (buf == NULL)
-				err(1, "realloc");
-			buf_sz = umdr_size(&reply);
+			}
+			printf("\nReceived:\n");
+			if (umdr_print(stdout, &reply) == MDR_FAIL)
+				warn("umdr_print");
+			len -= msg_sz;
+			memmove(buf, buf + msg_sz, len);
 		}
-		printf("\nReceived:\n");
-		umdr_print(stdout, &reply);
-		free(buf);
+
+		r = read(0, buf + len, buf_sz - len);
+		if (r == -1)
+			err(1, "read");
+		if (r == 0)
+			break;
+		len += r;
 	}
+	if (len > 0)
+		warnx("%zu trailing bytes: truncated message at end of input",
+		    len);
+	free(buf);
 }
 
 static void
@@ -587,9 +581,10 @@ do_stdout(struct pmdr *m)
 
 	for (i = 0; i < repeat; i++) {
 		if (i > 0)
-			printf("\n");
+			fprintf(stderr, "\n");
 		fprintf(stderr, "Sent:\n");
-		pmdr_print(stderr, m);
+		if (pmdr_print(stderr, m) == MDR_FAIL)
+			warn("pmdr_print");
 
 		if ((r = write(1, pmdr_buf(m), pmdr_size(m))) == -1)
 			err(1, "write");
@@ -602,20 +597,32 @@ do_stdout(struct pmdr *m)
 int
 main(int argc, char **argv)
 {
-	unsigned long  l;
-	int            opt;
-	uint32_t       domain = 0;
-	uint16_t       code = 0, variant = 0;
-	char          *msgcode, *p;
-	char          *format, *spec, *end;
-	int            count, r;
-	const char    *target = NULL;
-	const char    *key_path = NULL;
-	const char    *crt_path = NULL;
-	const char    *ca_path = NULL;
-	struct pmdr    m;
+	int                  opt;
+	char                *format, *spec;
+	int                  count, r;
+	const char          *target = NULL;
+	const char          *key_path = NULL;
+	const char          *crt_path = NULL;
+	const char          *ca_path = NULL;
+	char               **specs;
+	int                  nspecs = 0;
+	struct pmdr          m;
+	uint32_t             features = MDR_FNONE;
+	uint64_t             stream_id;
+	uint64_t             acct_id;
+	union mdr_trace_id   trace_id;
+	const char          *trace_id_s;
 
-	while ((opt = getopt(argc, argv, "hdit:k:c:C:n:D:B:")) != -1) {
+	/*
+	 * -r may be repeated; there cannot be more of them than there are
+	 * arguments, so size the list once and skip growing it. The extra
+	 * slot keeps the NULL terminator calloc() gave us.
+	 */
+	specs = calloc(argc + 1, sizeof(char *));
+	if (specs == NULL)
+		err(1, "calloc");
+
+	while ((opt = getopt(argc, argv, MDRC_OPTSTRING)) != -1) {
 		switch (opt) {
 		case 'h':
 			usage();
@@ -641,11 +648,27 @@ main(int argc, char **argv)
 		case 'B':
 			rcvbuf = atoi(optarg);
 			break;
+		case 'r':
+			specs[nspecs++] = optarg;
+			break;
 		case 'n':
 			repeat = atoi(optarg);
 			break;
 		case 'i':
 			insecure = 1;
+			break;
+		case 'S':
+			features |= MDR_FSTREAMID;
+			stream_id = parse_u64(optarg, UINT64_MAX, "stream ID");
+			break;
+		case 'A':
+			features |= MDR_FACCTID;
+			acct_id = parse_u64(optarg, UINT64_MAX,
+			    "accounting ID");
+			break;
+		case 'T':
+			features |= MDR_FTRACEID;
+			trace_id_s = optarg;
 			break;
 		default:
 			usage();
@@ -658,92 +681,83 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	if ((key_path == NULL) != (crt_path == NULL))
+		errx(1, "-c and -k must be given together");
+
+	if (mdr_load_specs(nspecs > 0 ? specs : NULL, NULL) == MDR_FAIL)
+		errx(1, "failed to load the spec registry");
+	free(specs);
+
 	if (strcmp(argv[optind], "-") == 0) {
 		do_stdin();
 		return 0;
 	}
 
-	msgcode = argv[optind++];
+	m_spec = lookup_spec(argv[optind++]);
 
-	if ((p = strtok(msgcode, ":")) == NULL) {
-		usage();
-		exit(1);
+	/*
+	 * The format is optional for a message with no fields; '-' is also
+	 * accepted there, matching how the spec files write it.
+	 */
+	if (optind >= argc) {
+		format = NULL;
+		count = 0;
+	} else {
+		format = argv[optind++];
+		if (strlen(format) < 1) {
+			usage();
+			exit(1);
+		}
+		if (strcmp(format, "-") == 0) {
+			count = 0;
+		} else {
+			for (count = 1, spec = strchr(format, ':');
+			    spec != NULL; count++)
+				spec = strchr(spec + 1, ':');
+		}
 	}
 
-	errno = 0;
-	l = strtoul(p, &end, 10);
-	if (errno || *end != '\0')
-		err(1, "invalid domain");
-
-	domain = l;
-
-	if ((p = strtok(NULL, ":")) == NULL) {
-		usage();
-		exit(1);
-	}
-
-	errno = 0;
-	l = strtoul(p, &end, 10);
-	if (errno || *end != '\0')
-		err(1, "invalid id");
-
-	if (l > UINT16_MAX)
-		errx(1, "code out of range");
-	code = l;
-
-	if ((p = strtok(NULL, ":")) == NULL) {
-		usage();
-		exit(1);
-	}
-
-	errno = 0;
-	l = strtoul(p, &end, 10);
-	if (errno || *end != '\0')
-		err(1, "invalid variant");
-
-	if (l > UINT16_MAX)
-		errx(1, "variant out of range");
-	variant = l;
-
-	format = argv[optind++];
-	if (strlen(format) < 1) {
-		usage();
-		exit(1);
-	}
-
-	for (count = 1, spec = strchr(format, ':'); spec != NULL; count++)
-		spec = strchr(spec + 1, ':');
+	if (count != (int)mdr_spec_vlen(m_spec))
+		errx(1, "%s takes %zu field(s), format has %d",
+		    m_spec->label, mdr_spec_vlen(m_spec), count);
 
 	if (argc - optind != count) {
 		usage();
 		exit(1);
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-		err(1, "mdr_register_builtin_specs");
-	m_spec = mdr_registry_get(mdr_mkdcv(domain, code, variant));
-	if (m_spec == NULL) {
-		warnx("message (%u:%u:%u) not found; creating it",
-		    domain, code, variant);
-		make_spec(domain, code, variant, format, argc - optind);
-	}
-
-	r = pmdr_init(&m, NULL, 0, MDR_FNONE);
+	r = pmdr_init(&m, NULL, 0, features);
 	if (r == MDR_FAIL)
 		err(1, "mdr_init_pack");
+	if (features & MDR_FSTREAMID)
+		pmdr_set_stream_id(&m, stream_id);
+	if (features & MDR_FACCTID)
+		pmdr_set_acct_id(&m, acct_id);
+	if (features & MDR_FTRACEID) {
+		if (hex2bin(trace_id.u8, sizeof(trace_id.u8), trace_id_s)
+		    != sizeof(trace_id.u8))
+			errx(1, "trace ID must be 16 bytes (32 hex digits)");
+		pmdr_set_trace_id(&m, &trace_id);
+	}
 
-	pack(&m, format, (const char **)argv + optind, argc - optind);
+	if (count > 0)
+		pack(&m, format, (const char **)argv + optind, count);
+	else if (pmdr_pack(&m, m_spec, NULL, 0) == MDR_FAIL)
+		err(1, "pmdr_pack");
 
 	if (target == NULL) {
-		pmdr_print(stdout, &m);
+		if (pmdr_print(stdout, &m) == MDR_FAIL)
+			warn("pmdr_print");
 		pmdr_free(&m);
+		mdr_clear_specs();
 		return 0;
 	} else if (strcmp(target, "-") == 0) {
 		do_stdout(&m);
+		mdr_clear_specs();
 		return 0;
 	}
 
 	do_tls(&m, target, key_path, crt_path, ca_path);
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return 0;
 }

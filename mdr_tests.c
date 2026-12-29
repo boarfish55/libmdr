@@ -19,92 +19,11 @@
 
 int verbose = 0;
 
-#define MDR_DCV_MDR_TEST_1 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 1)
-#define MDR_DCV_MDR_TEST_2 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 2)
-#define MDR_DCV_MDR_TEST_3 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 3)
-#define MDR_DCV_MDR_TEST_4 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 4)
-#define MDR_DCV_MDR_TEST_5 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 5)
-#define MDR_DCV_MDR_TEST_6 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 6)
-#define MDR_DCV_MDR_TEST_7 MDR_MAKE_VARIANT(MDR_DCV_MDR_TEST, 7)
-
-struct mdr_def msgdef_test_0 = {
-	MDR_DCV_MDR_TEST,
-	"test.0",
-	{
-		MDR_S,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_0;
-
-struct mdr_def msgdef_test_1 = {
-	MDR_DCV_MDR_TEST_1,
-	"test.1",
-	{
-		MDR_M,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_1;
-
-struct mdr_def msgdef_test_2 = {
-	MDR_DCV_MDR_TEST_2,
-	"test.2",
-	{
-		MDR_B,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_2;
-
-struct mdr_def msgdef_test_3 = {
-	MDR_DCV_MDR_TEST_3,
-	"test.3",
-	{
-		MDR_AU32,
-		MDR_AS,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_3;
-
-struct mdr_def msgdef_test_4 = {
-	MDR_DCV_MDR_TEST_4,
-	"test.4",
-	{
-		MDR_U64,
-		MDR_I8,
-		MDR_U16,
-		MDR_B,
-		MDR_S,
-		MDR_F32,
-		MDR_F64,
-		MDR_S,
-		MDR_AU8,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_4;
-
-struct mdr_def msgdef_test_5 = {
-	MDR_DCV_MDR_TEST_5,
-	"test.5",
-	{
-		MDR_B,
-		MDR_LAST
-	}
-};
-const struct mdr_spec *msg_test_5;
-
-struct mdr_def msgdef_test_6 = {
-	MDR_DCV_MDR_TEST_6,
-	"test.6",
-	{
-		MDR_RSEQ, MDR_U8, MDR_S, MDR_END_RSEQ,
-		MDR_RSEQ, MDR_I16, MDR_AU32, MDR_END_RSEQ,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_6;
 
 /*
@@ -112,18 +31,26 @@ const struct mdr_spec *msg_test_6;
  * types: every scalar width, a byte blob, and a representative spread of
  * array kinds.
  */
-struct mdr_def msgdef_test_7 = {
-	MDR_DCV_MDR_TEST_7,
-	"test.7",
-	{
-		MDR_RSEQ,
-		MDR_U32, MDR_U64, MDR_I8, MDR_I32, MDR_I64, MDR_F32, MDR_F64,
-		MDR_B, MDR_AU8, MDR_AI16, MDR_AF64, MDR_AS,
-		MDR_END_RSEQ,
-		MDR_LAST
-	}
-};
 const struct mdr_spec *msg_test_7;
+
+/*
+ * Resolved from mdr.spec by label at startup. Going through the labels
+ * rather than the DCVs keeps this table readable against the spec file,
+ * and fails with the name of whatever is missing.
+ */
+static const struct test_spec {
+	const struct mdr_spec **spec;
+	const char             *label;
+} test_specs[] = {
+	{ &msg_test_0, "mdr.test.0" },
+	{ &msg_test_1, "mdr.test.1" },
+	{ &msg_test_2, "mdr.test.2" },
+	{ &msg_test_3, "mdr.test.3" },
+	{ &msg_test_4, "mdr.test.4" },
+	{ &msg_test_6, "mdr.test.6" },
+	{ &msg_test_7, "mdr.test.7" },
+	{ NULL, NULL }
+};
 
 struct test_status
 {
@@ -322,75 +249,6 @@ test_pack_reserved_bytes()
 }
 
 static struct test_status *
-test_long_tail_bytes()
-{
-	uint64_t         r, tbsz;
-	char             buf[4096];
-	char             stra[1024];
-	char             strb[128];
-	void            *dst, *tb;
-	char             strab_expected[2048], strab[2048];
-	int              i, j;
-	struct pmdr      pm;
-	struct pmdr_vec  pv[1];
-	struct umdr      um;
-	struct umdr_vec  uv[1];
-
-	for (i = 0; i < sizeof(stra) - 1; i++) {
-		stra[i] = 'a';
-		strab_expected[i] = 'a';
-	}
-	stra[i] = '\0';
-
-	for (j = 0; j < sizeof(strb) - 1; j++, i++) {
-		strb[j] = 'b';
-		strab_expected[i] = 'b';
-	}
-	strb[j] = '\0';
-	strab_expected[i] = '\0';
-
-	pmdr_init(&pm, buf, sizeof(buf), MDR_FTAILBYTES);
-	if (pmdr_pack(&pm, mdr_msg_ping, pv, 0) == MDR_FAIL)
-		return ERR(errno, "pmdr_pack");
-
-	/*
-	 * Make space for tail bytes after the MDR payload,
-	 * twice for each of our strings
-	 */
-	if ((r = pmdr_add_tail_bytes(&pm, strlen(stra))) == MDR_FAIL)
-		return ERR(errno, "mdr_add_tail_bytes stra");
-	if ((r = pmdr_add_tail_bytes(&pm, strlen(strb))) == MDR_FAIL)
-		return ERR(errno, "mdr_add_tail_bytes strb");
-
-	/* Fill the reserved space with our strings */
-	pmdr_tail_bytes(&pm, &dst);
-	memcpy(dst, stra, strlen(stra));
-	memcpy((char *)dst + strlen(stra), strb, strlen(strb));
-
-	/* Test decoding when we disallow tail bytes */
-	r = umdr_init(&um, pmdr_buf(&pm), pmdr_size(&pm), MDR_FNONE);
-	if (r != MDR_FAIL || errno != ENOTSUP)
-		return ERR(0, "mdr_unpack_hdr should have failed with ENOTSUP");
-
-	if (umdr_init(&um, pmdr_buf(&pm), pmdr_size(&pm), MDR_FTAILBYTES)
-	    == MDR_FAIL)
-		return ERR(errno, "umdr_init");
-	if (umdr_unpack(&um, mdr_msg_ping, uv, 0) == MDR_FAIL)
-		return ERR(errno, "umdr_unpack");
-
-	/* Copy all tail bytes after payload into strab */
-	bzero(strab, sizeof(strab));
-	tbsz = umdr_tail_bytes(&um, &tb);
-	memcpy(strab, tb, tbsz);
-
-	/* Then compare */
-	if (memcmp(strab, strab_expected, tbsz) != 0)
-		return ERR(0, "bytes don't match");
-
-	return success();
-}
-
-static struct test_status *
 test_null_bytes()
 {
 	struct pmdr     pm;
@@ -403,7 +261,7 @@ test_null_bytes()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = NULL;
 	pv[0].v.b.sz = 0;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) == MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) == MDR_FAIL)
 		return ERR(errno, "pmdr_pack");
 
 	if (pmdr_size(&pm) != 21)
@@ -413,7 +271,7 @@ test_null_bytes()
 	if (umdr_init(&um, pmdr_buf(&pm), pmdr_size(&pm), MDR_FNONE)
 	    == MDR_FAIL)
 		return ERR(errno, "umdr_init");
-	if (umdr_unpack(&um, msg_test_5, uv, UMDRVECLEN(uv)) == MDR_FAIL)
+	if (umdr_unpack(&um, msg_test_2, uv, UMDRVECLEN(uv)) == MDR_FAIL)
 		return ERR(errno, "umdr_unpack");
 	if (uv[0].v.b.sz != 0)
 		return ERR(0, "mdr with a 0-length bytes field should "
@@ -458,7 +316,7 @@ test_limits()
 	struct pmdr_vec pv[1];
 	char            data[1];
 
-	if (pmdr_init(&pm, NULL, 0, MDR_FTAILBYTES) == MDR_FAIL)
+	if (pmdr_init(&pm, NULL, 0, MDR_FNONE) == MDR_FAIL)
 		return ERR(errno, "pmdr_init");
 
 	/*
@@ -473,7 +331,7 @@ test_limits()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = data;
 	pv[0].v.b.sz = n;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) != MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) != MDR_FAIL)
 		return ERR(0, "pmdr_pack: expected EOVERFLOW, "
 		    "but it succeeded");
 	if (errno != EOVERFLOW)
@@ -490,36 +348,11 @@ test_limits()
 	pv[0].type = MDR_B;
 	pv[0].v.b.bytes = data;
 	pv[0].v.b.sz = n;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) != MDR_FAIL)
+	if (pmdr_pack(&pm, msg_test_2, pv, PMDRVECLEN(pv)) != MDR_FAIL)
 		return ERR(0, "pmdr_pack: expected ENOMEM, "
 		    "but it succeeded");
 	if (errno != ENOMEM)
 		return ERR(0, "pmdr_pack: expected ENOMEM, "
-		    "got %d\n", errno);
-
-	/*
-	 * We should first pack a message successfully before adding
-	 * tail bytes.
-	 */
-	if (pmdr_add_tail_bytes(&pm, UINT64_MAX) != MDR_FAIL)
-		return ERR(0, "pmdr_pack: expected EAGAIN, "
-		    "but it succeeded");
-	if (errno != EAGAIN)
-		return ERR(errno,
-		    "mdr_add_tail_bytes: expected EAGAIN, got %d\n", errno);
-
-	pv[0].type = MDR_B;
-	pv[0].v.b.bytes = data;
-	pv[0].v.b.sz = 1;
-	if (pmdr_pack(&pm, msg_test_5, pv, PMDRVECLEN(pv)) == MDR_FAIL)
-		return ERR(0, "pmdr_pack");
-	if (pmdr_add_tail_bytes(&pm, UINT64_MAX) == MDR_FAIL)
-		return ERR(errno, "mdr_add_tail_bytes");
-	if (pmdr_add_tail_bytes(&pm, 1) != MDR_FAIL)
-		return ERR(0, "mdr_add_tail_bytes: expected EOVERFLOW, "
-		    "but it succeeded");
-	if (errno != EOVERFLOW)
-		return ERR(0, "mdr_add_tail_bytes: expected EOVERFLOW, "
 		    "got %d\n", errno);
 
 	pmdr_free(&pm);
@@ -907,20 +740,148 @@ test_pack_rseq_types()
 	return success();
 }
 
+/*
+ * An RSEQ's element count must be a whole multiple of its template width,
+ * and on unpack can't exceed the sequence's byte size (every element takes
+ * at least one byte). Pack rejects the former with EINVAL; unpack rejects
+ * both with EBADMSG.
+ */
+static struct test_status *
+test_rseq_bad_counts()
+{
+	struct pmdr_vec  seq[2 * 2], pv[2];
+	struct umdr_vec  uv[2];
+	struct pmdr      pm;
+	struct umdr      um;
+	char             buf[256], tbuf[256];
+	size_t           sz;
+	int              i;
+	/* Offset of the first RSEQ's 1-byte count, right after the header */
+	const size_t     count_off = 20;
+	const struct {
+		uint8_t     count;
+		const char *what;
+	} bad[] = {
+		{ 3, "count not a multiple of the template width" },
+		{ 26, "count larger than the sequence's byte size" }
+	};
+
+	for (i = 0; i < 2; i++) {
+		seq[MDR_RSEQ_IDX(2, i, 0)].type = MDR_U8;
+		seq[MDR_RSEQ_IDX(2, i, 0)].v.u8 = i;
+		seq[MDR_RSEQ_IDX(2, i, 1)].type = MDR_S;
+		seq[MDR_RSEQ_IDX(2, i, 1)].v.s = "blah";
+	}
+	pv[0].type = MDR_RSEQ;
+	pv[0].v.rseq.items = seq;
+	pv[1].type = MDR_RSEQ;
+	pv[1].v.rseq.items = seq;
+	pv[1].v.rseq.length = 0;
+
+	/* 3 elements in a 2-wide template: half a row. */
+	pv[0].v.rseq.length = 3;
+	if (pmdr_init(&pm, buf, sizeof(buf), MDR_FNONE) == MDR_FAIL)
+		return ERR(errno, "pmdr_init");
+	errno = 0;
+	if (pmdr_pack(&pm, msg_test_6, pv, PMDRVECLEN(pv)) != MDR_FAIL)
+		return ERR(0, "pmdr_pack accepted a partial row");
+	if (errno != EINVAL)
+		return ERR(errno, "pmdr_pack: partial row: expected EINVAL");
+
+	/* A valid message, then corrupt its first RSEQ's count. */
+	pv[0].v.rseq.length = PMDRVECLEN(seq);
+	if (pmdr_init(&pm, buf, sizeof(buf), MDR_FNONE) == MDR_FAIL)
+		return ERR(errno, "pmdr_init");
+	if (pmdr_pack(&pm, msg_test_6, pv, PMDRVECLEN(pv)) == MDR_FAIL)
+		return ERR(errno, "pmdr_pack");
+	sz = pmdr_size(&pm);
+	if (sz <= count_off || (uint8_t)buf[count_off] != PMDRVECLEN(seq))
+		return ERR(0, "unexpected encoding: no RSEQ count at %zu",
+		    count_off);
+
+	/* Sanity: the uncorrupted message unpacks. */
+	if (umdr_init(&um, buf, sz, MDR_FNONE) == MDR_FAIL)
+		return ERR(errno, "umdr_init");
+	if (umdr_unpack(&um, msg_test_6, uv, UMDRVECLEN(uv)) == MDR_FAIL)
+		return ERR(errno, "umdr_unpack");
+
+	for (i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		memcpy(tbuf, buf, sz);
+		tbuf[count_off] = bad[i].count;
+		if (umdr_init(&um, tbuf, sz, MDR_FNONE) == MDR_FAIL)
+			return ERR(errno, "umdr_init");
+		errno = 0;
+		if (umdr_unpack(&um, msg_test_6, uv, UMDRVECLEN(uv))
+		    != MDR_FAIL)
+			return ERR(0, "umdr_unpack accepted %s", bad[i].what);
+		if (errno != EBADMSG)
+			return ERR(errno, "umdr_unpack: %s: expected EBADMSG",
+			    bad[i].what);
+	}
+
+	return success();
+}
+
+static void
+quiet_errfn(const char *msg)
+{
+	if (verbose)
+		fprintf(stderr, "%s\n", msg);
+}
+
+/*
+ * A spec with an empty RSEQ template ("[-]") must not load; a zero-width
+ * template would otherwise divide by zero in pack and unpack.
+ */
+static struct test_status *
+test_rseq_empty_template()
+{
+	char        path[] = "/tmp/mdr_tests_XXXXXX.spec";
+	char *const specs[] = { path, NULL };
+	const char  spec[] =
+	    "domain 0x7fff0000 mdrtestempty\n"
+	    "\n"
+	    "0x7fff0000:0x0001:0x0000 mdrtestempty.rseq [-]\n";
+	int         fd, r, e;
+
+	if ((fd = mkstemps(path, strlen(".spec"))) == -1)
+		return ERR(errno, "mkstemps");
+	if (write(fd, spec, sizeof(spec) - 1) != sizeof(spec) - 1) {
+		r = errno;
+		close(fd);
+		unlink(path);
+		return ERR(r, "write");
+	}
+	close(fd);
+
+	errno = 0;
+	r = mdr_load_specs(specs, &quiet_errfn);
+	e = errno;
+	unlink(path);
+	if (r != MDR_FAIL)
+		return ERR(0, "mdr_load_specs accepted an empty RSEQ template");
+	if (e != EINVAL)
+		return ERR(e, "mdr_load_specs: expected EINVAL");
+	if (mdr_get_spec_by_label("mdrtestempty.rseq") != NULL)
+		return ERR(0, "empty RSEQ template was registered");
+
+	return success();
+}
+
 static struct test_status *
 test_mdr_spec_base_sz()
 {
 	size_t sz = mdr_spec_base_sz(msg_test_4, 0);
 
-	if (sz != 115)
+	if (sz != 107)
 		return ERR(0, "sz should be 115 but was %zu", sz);
 
 	sz = mdr_spec_base_sz(mdr_msg_mdrd_bein, 0);
-	if (sz != 150)
+	if (sz != 134)
 		return ERR(0, "sz should be 150 but was %zu", sz);
 
 	sz = mdr_hdr_size(MDR_FALL);
-	if (sz != 60)
+	if (sz != 52)
 		return ERR(0, "sz should be 60 but was %zu", sz);
 
 	return success();
@@ -1097,11 +1058,6 @@ struct mdr_test {
 		&test_long_str
 	},
 	{
-		"long tail bytes",
-		1,
-		&test_long_tail_bytes
-	},
-	{
 		"limit",
 		1,
 		&test_limits
@@ -1137,6 +1093,16 @@ struct mdr_test {
 		&test_pack_rseq_types
 	},
 	{
+		"rseq bad counts",
+		1,
+		&test_rseq_bad_counts
+	},
+	{
+		"rseq empty template",
+		1,
+		&test_rseq_empty_template
+	},
+	{
 		"",
 		1,
 		NULL
@@ -1154,10 +1120,12 @@ usage()
 int
 main(int argc, char **argv)
 {
-	struct mdr_test    *t;
-	int                 status = 0;
-	char                opt;
-	struct test_status *s;
+	struct mdr_test          *t;
+	int                       status = 0;
+	char                      opt;
+	struct test_status       *s;
+	const struct test_spec   *ts;
+	char *const               specs[] = { "mdr.spec", NULL };
 
 	while ((opt = getopt(argc, argv, "hd")) != -1) {
 		switch (opt) {
@@ -1178,24 +1146,12 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-		err(1, "mdr_register_builtin_specs");
-	if ((msg_test_0 = mdr_register_spec(&msgdef_test_0)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_1 = mdr_register_spec(&msgdef_test_1)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_2 = mdr_register_spec(&msgdef_test_2)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_3 = mdr_register_spec(&msgdef_test_3)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_4 = mdr_register_spec(&msgdef_test_4)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_5 = mdr_register_spec(&msgdef_test_5)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_6 = mdr_register_spec(&msgdef_test_6)) == NULL)
-		err(1, "mdr_register_spec");
-	if ((msg_test_7 = mdr_register_spec(&msgdef_test_7)) == NULL)
-		err(1, "mdr_register_spec");
+	if (mdr_load_specs(specs, NULL) == -1)
+		errx(1, "mdr_load_specs");
+	for (ts = test_specs; ts->spec != NULL; ts++) {
+		if ((*ts->spec = mdr_get_spec_by_label(ts->label)) == NULL)
+			errx(1, "mdr_get_spec_by_label: %s", ts->label);
+	}
 
 	for (t = tests; t->fn != NULL; t++) {
 		if (argc == optind && !t->default_set)
@@ -1216,6 +1172,6 @@ main(int argc, char **argv)
 			free(s->msg);
 		}
 	}
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return status;
 }

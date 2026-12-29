@@ -6,6 +6,7 @@
 #include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -47,8 +48,8 @@ int         n_children = 0;
 
 struct spawnproc      sproc;
 struct tlsev_listener listener;
-struct tlsev_fd_cb    backend_reader;
-int                   backend_wfd;
+struct tlsev_fd       backend_reader;
+struct tlsev_fd       backend_writer;
 pid_t                 backend_pid = 0;
 volatile sig_atomic_t shutdown_triggered = 0;
 volatile sig_atomic_t reload_cert_triggered = 0;
@@ -58,8 +59,11 @@ struct timespec       next_counter_update = { 0, 0 };
 struct timespec       next_client_msg_dispatch = { 0, 0 };
 struct timespec       next_crl_check = { 0, 0 };
 struct timespec       next_cert_check = { 0, 0 };
-uint64_t              restarts;
 int                   counters_out;
+
+uint64_t              restarts = 0;
+int64_t               restart_budget = 0;
+struct timespec       next_restart_budget_refill = { 0, 0 };
 
 int  foreground = 0;
 int  debug = 0;
@@ -94,40 +98,49 @@ extern char *optarg;
 extern int   optind, opterr, optopt;
 
 struct mdrd_conf mdrd_conf = {
-	"_mdrd",                       /* uid */
-	"_mdrd",                       /* gid */
-	0,                             /* enable coredumps */
-	"/var/run/mdrd_counters.sock", /* counters_sock */
-	"/var/run/mdrd.pid",           /* pid_file */
-	"",                            /* ca_file */
-	"",                            /* cert_file */
-	"",                            /* crl_file */
-	"",                            /* crl_path */
-	"",                            /* key_file */
-	0,                             /* require_client_cert */
-	1,                             /* monitor_ssl_files */
-	300,                           /* crl_scan_interval_sec */
-	9790,                          /* port */
-	128,                           /* listen_backlog */
-	4,                             /* prefork */
-	1000,                          /* max_clients */
-	100,                           /* max_conn_per_ip */
-	131072,                        /* max_queued_bytes */
-	2,                             /* socket_timeout_min */
-	10,                            /* socket_timeout_max */
-	16384,                         /* max_payload_size */
-	4096,                          /* max_cert_size */
-	0,                             /* use_rcv_lowat */
-	0,                             /* so_debug */
-	0,                             /* rcvbuf */
-	0,                             /* sndbuf */
-	NULL,                          /* allowed_mdr_domains */
-	0,                             /* dbg_delay_to_backend_seconds */
-	NULL,                          /* backend_argv */
-	"_mdrd",                       /* backend_uid */
-	"_mdrd",                       /* backend_gid */
-	"stdio rpath flock",           /* backend_promises */
-	NULL                           /* backend_unveils */
+	"_mdrd",                           /* uid */
+	"_mdrd",                           /* gid */
+	0,                                 /* enable coredumps */
+	"/var/run/mdrd_counters.sock",     /* counters_sock */
+	"/var/run/mdrd.pid",               /* pid_file */
+	"",                                /* ca_file */
+	"",                                /* cert_file */
+	"",                                /* crl_file */
+	"",                                /* crl_path */
+	"",                                /* key_file */
+	0,                                 /* require_client_cert */
+	1,                                 /* monitor_ssl_files */
+	300,                               /* crl_scan_interval_sec */
+	9790,                              /* port */
+	128,                               /* listen_backlog */
+	4,                                 /* prefork */
+	1000,                              /* max_clients */
+	100,                               /* max_conn_per_ip */
+	131072,                            /* max_recv_queue_size */
+	131072,                            /* max_send_queue_size */
+	2,                                 /* socket_timeout_min */
+	10,                                /* socket_timeout_max */
+	1,                                 /* socket_nodelay */
+	MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT,  /* max_client_msg_size */
+	MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT, /* max_backend_msg_size */
+	MDRD_MAX_CERT_SIZE_DEFAULT,        /* max_cert_size */
+#ifdef __OpenBSD__
+	/* See below for why we default to off. */
+	0,                                 /* use_rcv_lowat */
+#else
+	1,                                 /* use_rcv_lowat */
+#endif
+	0,                                 /* so_debug */
+	0,                                 /* rcvbuf */
+	0,                                 /* sndbuf */
+	NULL,                              /* allowed_mdr_domains */
+	0,                                 /* dbg_delay_to_backend_seconds */
+	NULL,                              /* spec_paths */
+	NULL,                              /* backend_argv */
+	"_mdrd",                           /* backend_uid */
+	"_mdrd",                           /* backend_gid */
+	"stdio rpath flock",               /* backend_promises */
+	NULL                               /* backend_unveils */
 };
 
 struct flatconf flatconf_vars[] = {
@@ -240,10 +253,16 @@ struct flatconf flatconf_vars[] = {
 		sizeof(mdrd_conf.max_conn_per_ip)
 	},
 	{
-		"max_queued_bytes",
+		"max_recv_queue_size",
 		FLATCONF_ULONG,
-		&mdrd_conf.max_queued_bytes,
-		sizeof(mdrd_conf.max_queued_bytes)
+		&mdrd_conf.max_recv_queue_size,
+		sizeof(mdrd_conf.max_recv_queue_size)
+	},
+	{
+		"max_send_queue_size",
+		FLATCONF_ULONG,
+		&mdrd_conf.max_send_queue_size,
+		sizeof(mdrd_conf.max_send_queue_size)
 	},
 	{
 		"socket_timeout_min",
@@ -258,10 +277,22 @@ struct flatconf flatconf_vars[] = {
 		sizeof(mdrd_conf.socket_timeout_max)
 	},
 	{
-		"max_payload_size",
+		"socket_nodelay",
+		FLATCONF_BOOLINT,
+		&mdrd_conf.socket_nodelay,
+		sizeof(mdrd_conf.socket_nodelay)
+	},
+	{
+		"max_client_msg_size",
 		FLATCONF_ULONG,
-		&mdrd_conf.max_payload_size,
-		sizeof(mdrd_conf.max_payload_size)
+		&mdrd_conf.max_client_msg_size,
+		sizeof(mdrd_conf.max_client_msg_size)
+	},
+	{
+		"max_backend_msg_size",
+		FLATCONF_ULONG,
+		&mdrd_conf.max_backend_msg_size,
+		sizeof(mdrd_conf.max_backend_msg_size)
 	},
 	{
 		"max_cert_size",
@@ -304,6 +335,12 @@ struct flatconf flatconf_vars[] = {
 		FLATCONF_ULONG,
 		&mdrd_conf.dbg_delay_to_backend_seconds,
 		sizeof(mdrd_conf.dbg_delay_to_backend_seconds)
+	},
+	{
+		"spec_paths",
+		FLATCONF_ALLOCSTRINGLIST,
+		&mdrd_conf.spec_paths,
+		0
 	},
 	{
 		"backend_argv",
@@ -622,7 +659,7 @@ cleanup()
 	SSL_CTX_free(ssl_ctx);
 	tlsev_destroy(&listener);
 	mdrd_client_shutdown();
-	mdr_registry_clear();
+	mdr_clear_specs();
 	flatconf_free(flatconf_vars);
 	if (counter_pipes != NULL)
 		free(counter_pipes);
@@ -738,10 +775,25 @@ reload_crls(SSL_CTX *ctx)
 }
 
 static int
+dispatch_loop(struct tlsev_fd *unused, uint8_t evtype, void *unused_args)
+{
+	int r;
+
+	while ((r = client_dispatch_msg())) {
+		if (r == -1) {
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: client_dispatch_msg", __func__);
+			return -1;
+		}
+	}
+	return 1;
+}
+
+static int
 listener_tasks(struct tlsev_listener *l, void *args)
 {
 	SSL_CTX         *ctx = (SSL_CTX *)args;
-	struct timespec  now;
+	struct timespec  now, delta;
 	int              r;
 
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -760,6 +812,9 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		listener_counters.client_unholds = 0;
 		listener_counters.backend_backoffs = 0;
 		listener_counters.backend_resumes = 0;
+		listener_counters.messages_dispatched = 0;
+		listener_counters.dispatch_wait_us_sum = 0;
+		listener_counters.dispatch_wait_us_max = 0;
 
 		memcpy(&next_counter_update, &now, sizeof(now));
 		next_counter_update.tv_sec += 1;
@@ -770,13 +825,7 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		 * In case the backend pipe was full, make sure
 		 * to drain pending client messages.
 		 */
-		while ((r = client_dispatch_msg())) {
-			if (r == -1) {
-				xlog_strerror(LOG_ERR, errno,
-				    "%s: client_dispatch_msg", __func__);
-				break;
-			}
-		}
+		dispatch_loop(0, 0, NULL);
 		memcpy(&next_client_msg_dispatch, &now, sizeof(now));
 
 		/*
@@ -784,7 +833,10 @@ listener_tasks(struct tlsev_listener *l, void *args)
 		 * bad given we'll also try anytime we get
 		 * bytes from clients.
 		 */
-		next_client_msg_dispatch.tv_nsec += 100000000;
+		delta.tv_sec = 0;
+		delta.tv_nsec = 100000000;
+		timespecadd(&next_client_msg_dispatch, &delta,
+		    &next_client_msg_dispatch);
 	}
 
 	if (reload_cert_triggered ||
@@ -843,6 +895,11 @@ run()
 		xlog_strerror(LOG_ERR, errno, "tlsev_set_socket_timeouts");
 		return 1;
 	}
+	if (tlsev_set_socket_nodelay(&listener,
+	    mdrd_conf.socket_nodelay) == -1) {
+		xlog_strerror(LOG_ERR, errno, "tlsev_set_socket_nodelay");
+		return 1;
+	}
 	if (tlsev_set_max_conns_per_ip(&listener,
 	    mdrd_conf.max_conn_per_ip) == -1) {
 		xlog_strerror(LOG_ERR, errno, "tlsev_set_max_conns_per_ip");
@@ -855,7 +912,7 @@ run()
 		return 1;
 	}
 
-	if (tlsev_add_fd_cb(&listener, &backend_reader)) {
+	if (tlsev_fd_set(&listener, &backend_reader)) {
 		xlog_strerror(LOG_ERR, errno, "tlsev_add_fd_cb");
 		return 1;
 	}
@@ -1056,6 +1113,12 @@ read_counters()
 		printf("  client_unholds: %" PRIu64 "\n", c.client_unholds);
 		printf("  backend_backoffs: %" PRIu64 "\n", c.backend_backoffs);
 		printf("  backend_resumes: %" PRIu64 "\n", c.backend_resumes);
+		printf("  messages_dispatched: %" PRIu64 "\n",
+		    c.messages_dispatched);
+		printf("  dispatch_wait_us_sum: %" PRIu64 "\n",
+		    c.dispatch_wait_us_sum);
+		printf("  dispatch_wait_us_max: %" PRIu64 "\n",
+		    c.dispatch_wait_us_max);
 
 		printf("  raw_bytes_in: %" PRIu64 "\n", c.tlsev.raw_bytes_in);
 		printf("  raw_bytes_out: %" PRIu64 "\n", c.tlsev.raw_bytes_out);
@@ -1101,6 +1164,10 @@ read_counters()
 		global.client_unholds += c.client_unholds;
 		global.backend_backoffs += c.backend_backoffs;
 		global.backend_resumes += c.backend_resumes;
+		global.messages_dispatched += c.messages_dispatched;
+		global.dispatch_wait_us_sum += c.dispatch_wait_us_sum;
+		if (c.dispatch_wait_us_max > global.dispatch_wait_us_max)
+			global.dispatch_wait_us_max = c.dispatch_wait_us_max;
 	}
 	close(fd);
 
@@ -1114,6 +1181,12 @@ read_counters()
 	printf("  client_unholds: %" PRIu64 "\n", global.client_unholds);
 	printf("  backend_backoffs: %" PRIu64 "\n", global.backend_backoffs);
 	printf("  backend_resumes: %" PRIu64 "\n", global.backend_resumes);
+	printf("  messages_dispatched: %" PRIu64 "\n",
+	    global.messages_dispatched);
+	printf("  dispatch_wait_us_sum: %" PRIu64 "\n",
+	    global.dispatch_wait_us_sum);
+	printf("  dispatch_wait_us_max: %" PRIu64 "\n",
+	    global.dispatch_wait_us_max);
 
 	printf("  raw_bytes_in: %" PRIu64 "\n", global.tlsev.raw_bytes_in);
 	printf("  raw_bytes_out: %" PRIu64 "\n", global.tlsev.raw_bytes_out);
@@ -1198,6 +1271,63 @@ send_counters()
 	return 0;
 }
 
+/*
+ * Generate the Unveil list for the backend.
+ *
+ * A backend almost always needs to read the same MDR specs we do, so an
+ * operator overriding spec_paths shouldn't have to repeat each entry by hand.
+ *
+ * If mdrd_conf.backend_unveils is set to NULL, it means the operator didn't
+ * want unveil() to be called at all so just return.
+ */
+static char **
+build_backend_unveils(void)
+{
+	char   **u, *p;
+	size_t   i, j, nspecs = 0, nperms = 0;
+
+	if (mdrd_conf.backend_unveils == NULL || mdrd_conf.spec_paths == NULL)
+		return mdrd_conf.backend_unveils;
+
+	while (mdrd_conf.spec_paths[nspecs] != NULL)
+		nspecs++;
+	while (mdrd_conf.backend_unveils[nperms] != NULL)
+		nperms++;
+
+	if ((u = calloc(nspecs + nperms + 1, sizeof(char *))) == NULL)
+		return NULL;
+
+	for (i = 0; i < nspecs; i++) {
+		if (asprintf(&p, "r=%s", mdrd_conf.spec_paths[i]) == -1)
+			goto fail;
+		u[i] = p;
+	}
+	for (j = 0; j < nperms; j++, i++) {
+		if ((u[i] = strdup(mdrd_conf.backend_unveils[j])) == NULL)
+			goto fail;
+	}
+
+	return u;
+fail:
+	for (i = 0; u[i] != NULL; i++)
+		free(u[i]);
+	free(u);
+	return NULL;
+}
+
+static void
+free_backend_unveils(char **u)
+{
+	size_t i;
+
+	if (u == NULL || u == mdrd_conf.backend_unveils)
+		return;
+
+	for (i = 0; u[i] != NULL; i++)
+		free(u[i]);
+	free(u);
+}
+
 static int
 spawn_backend(int idx)
 {
@@ -1205,13 +1335,13 @@ spawn_backend(int idx)
 	int         fds[2];
 
 	if (spawnproc_exec(&sproc, mdrd_conf.backend_argv,
-	    &backend_pid, &backend_wfd, &backend_reader.fd,
+	    &backend_pid, &backend_writer.fd, &backend_reader.fd,
 	    mdrd_conf.backend_uid, mdrd_conf.backend_gid,
 	    xerrz(&e)) == -1) {
 		xlog(LOG_ERR, &e, __func__);
 		return -1;
 	}
-	if (fcntl(backend_wfd, F_SETFL, O_NONBLOCK) == -1) {
+	if (fcntl(backend_writer.fd, F_SETFL, O_NONBLOCK) == -1) {
 		xlog_strerror(LOG_ERR, errno, "pipe");
 		return -1;
 	}
@@ -1224,7 +1354,7 @@ spawn_backend(int idx)
 	if ((counter_pipes[idx].pid = fork()) == -1) {
 		xlog_strerror(LOG_ERR, errno, "fork");
 		close(backend_reader.fd);
-		close(backend_wfd);
+		close(backend_writer.fd);
 		close(fds[0]);
 		close(fds[1]);
 		return -1;
@@ -1245,7 +1375,7 @@ spawn_backend(int idx)
 	counter_pipes[idx].fd = fds[0];
 	close(fds[1]);
 	close(backend_reader.fd);
-	close(backend_wfd);
+	close(backend_writer.fd);
 	return 0;
 }
 
@@ -1258,6 +1388,15 @@ parent_loop()
 	struct pollfd            pfd[mdrd_conf.prefork + 1];
 	int                      pfd_sz;
 	struct listener_counters chld_counters;
+	struct timespec          now;
+
+	clock_gettime_x(CLOCK_MONOTONIC, &now);
+	if (timespeccmp(&now, &next_restart_budget_refill, >=)) {
+		memcpy(&next_restart_budget_refill, &now, sizeof(now));
+		next_restart_budget_refill.tv_sec += 1;
+		if (restart_budget < mdrd_conf.prefork * 5)
+			restart_budget++;
+	}
 
 	/*
 	 * If a shutdown is triggered, close our listen sockets
@@ -1347,16 +1486,17 @@ parent_loop()
 			xlog_strerror(LOG_ERR, errno, "read");
 			continue;
 		} else if (r == 0) {
+			/*
+			 * This could bring n_children to zero if we
+			 * don't restart soon enough because of the
+			 * parent_loop() caller's condition. I think
+			 * this is fine. If we restart that much anyway,
+			 * it may be time to die.
+			 */
 			n_children--;
 			close(counter_pipes[pidx].fd);
 			counter_pipes[pidx].pid = -1;
 			counter_pipes[pidx].fd = -1;
-			if (!shutdown_triggered) {
-				if (spawn_backend(pidx) != -1) {
-					restarts++;
-					n_children++;
-				}
-			}
 			continue;
 		}
 
@@ -1382,9 +1522,9 @@ parent_loop()
 		    chld_counters.tlsev.sys_ulimit_hits;
 		counter_pipes[pidx].counters.tlsev.active_clients =
 		    chld_counters.tlsev.active_clients;
-		counter_pipes[pidx].counters.tlsev.max_clients_reached =
+		counter_pipes[pidx].counters.tlsev.max_clients_reached +=
 		    chld_counters.tlsev.max_clients_reached;
-		counter_pipes[pidx].counters.tlsev.session_timeouts =
+		counter_pipes[pidx].counters.tlsev.session_timeouts +=
 		    chld_counters.tlsev.session_timeouts;
 
 		counter_pipes[pidx].counters.messages_in +=
@@ -1393,6 +1533,34 @@ parent_loop()
 		    chld_counters.messages_in_rejected;
 		counter_pipes[pidx].counters.messages_out +=
 		    chld_counters.messages_out;
+		counter_pipes[pidx].counters.client_holds +=
+		    chld_counters.client_holds;
+		counter_pipes[pidx].counters.client_unholds +=
+		    chld_counters.client_unholds;
+		counter_pipes[pidx].counters.backend_backoffs +=
+		    chld_counters.backend_backoffs;
+		counter_pipes[pidx].counters.backend_resumes +=
+		    chld_counters.backend_resumes;
+		counter_pipes[pidx].counters.messages_dispatched +=
+		    chld_counters.messages_dispatched;
+		counter_pipes[pidx].counters.dispatch_wait_us_sum +=
+		    chld_counters.dispatch_wait_us_sum;
+		if (chld_counters.dispatch_wait_us_max >
+		    counter_pipes[pidx].counters.dispatch_wait_us_max)
+			counter_pipes[pidx].counters.dispatch_wait_us_max =
+			    chld_counters.dispatch_wait_us_max;
+	}
+
+	for (pidx = 0; pidx < mdrd_conf.prefork &&
+	    !shutdown_triggered && restart_budget > 0; pidx++) {
+		if (counter_pipes[pidx].pid != -1)
+			continue;
+
+		restart_budget--;
+		if (spawn_backend(pidx) != -1) {
+			restarts++;
+			n_children++;
+		}
 	}
 
 	return 1;
@@ -1407,6 +1575,9 @@ main(int argc, char **argv)
 	struct rlimit     zero_core = {0, 0};
 	FILE             *f;
 	X509_STORE       *store;
+	char            **unveils;
+	int               status = 0;
+	char              numbuf[sizeof("18446744073709551615")];
 
 	while ((opt = getopt(argc, argv, "c:hfd")) != -1) {
 		switch (opt) {
@@ -1458,8 +1629,13 @@ main(int argc, char **argv)
 		errx(1, "unknown command");
 	}
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-                err(1, "mdr_register_builtin_specs");
+	/*
+	 * NULL means the default locations; spec_paths is only set when an
+	 * operator overrides them, which is meant for testing against an
+	 * uninstalled registry.
+	 */
+	if (mdr_load_specs(mdrd_conf.spec_paths, NULL) == MDR_FAIL)
+		errx(1, "failed to load the mdr spec registry");
 
 	if (mdrd_conf.backend_argv == NULL)
 		errx(1, "no backend_argv specified");
@@ -1488,9 +1664,30 @@ main(int argc, char **argv)
 	    mdrd_conf.socket_timeout_max)
 		errx(1, "socket timeout min > max");
 
-	if (mdrd_conf.max_queued_bytes < mdrd_conf.max_payload_size * 2)
-		errx(1, "max_queued_bytes must be at least twice "
-		    "max_payload_size");
+	if (mdrd_conf.max_backend_msg_size < MDRD_MAX_BACKEND_MSG_SIZE_LBOUND)
+		errx(1, "max_backend_msg_size must be at least %" PRIu64
+		    " bytes", (uint64_t)MDRD_MAX_BACKEND_MSG_SIZE_LBOUND);
+
+	snprintf(numbuf, sizeof(numbuf), "%" PRIu64,
+	    mdrd_conf.max_client_msg_size);
+	if (setenv("MDRD_MAX_CLIENT_MSG_SIZE", numbuf, 1) == -1)
+		err(1, "setenv");
+	snprintf(numbuf, sizeof(numbuf), "%" PRIu64,
+	    mdrd_conf.max_backend_msg_size);
+	if (setenv("MDRD_MAX_BACKEND_MSG_SIZE", numbuf, 1) == -1)
+		err(1, "setenv");
+	snprintf(numbuf, sizeof(numbuf), "%" PRIu64, mdrd_conf.max_cert_size);
+	if (setenv("MDRD_MAX_CERT_SIZE", numbuf, 1) == -1)
+		err(1, "setenv");
+
+	if (mdrd_conf.max_recv_queue_size <
+	    mdrd_conf.max_client_msg_size * 2)
+		errx(1, "max_recv_queue_size must be at least twice "
+		    "max_client_msg_size");
+	if (mdrd_conf.max_send_queue_size <
+	    mdrd_conf.max_backend_msg_size * 2)
+		errx(1, "max_send_queue_size must be at least twice "
+		    "max_backend_msg_size");
 
 	sigemptyset(&act.sa_mask);
 	act.sa_flags = 0;
@@ -1518,9 +1715,19 @@ main(int argc, char **argv)
 		    NULL, 1);
 	}
 
+	if ((unveils = build_backend_unveils()) == NULL &&
+	    mdrd_conf.backend_unveils != NULL)
+		err(1, "build_backend_unveils");
+
 	if (spawnproc_init(&sproc, mdrd_conf.enable_coredumps,
-	    mdrd_conf.backend_promises, mdrd_conf.backend_unveils) == -1)
+	    mdrd_conf.backend_promises, unveils) == -1)
 		err(1, "spawnproc_init");
+
+	/*
+	 * spawnproc_init() forked before it read this, so the spawner has its
+	 * own copy and we're done with ours.
+	 */
+	free_backend_unveils(unveils);
 
 	if ((f = fopen(mdrd_conf.key_file, "r")) == NULL)
 		err(1, "fopen: %s", mdrd_conf.key_file);
@@ -1594,6 +1801,7 @@ main(int argc, char **argv)
 	}
 
 	SSL_CTX_set_security_level(ssl_ctx, 3);
+	SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION);
 	SSL_CTX_set_cert_store(ssl_ctx, store);
 	SSL_CTX_set_options(ssl_ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
 	if (mdrd_conf.require_client_cert)
@@ -1650,6 +1858,12 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	bzero(&backend_writer, sizeof(backend_writer));
+	backend_writer.evfilter = TLSEV_NONE;
+	backend_writer.cb = &dispatch_loop;
+
+	bzero(&backend_reader, sizeof(backend_reader));
+	backend_reader.evfilter = TLSEV_READ;
 	backend_reader.cb = &backend_msg_in_cb;
 
 	for (i = 0; i < mdrd_conf.prefork; i++) {
@@ -1669,12 +1883,19 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
+	restart_budget = mdrd_conf.prefork * 5;
+	clock_gettime_x(CLOCK_MONOTONIC, &next_restart_budget_refill);
+	next_restart_budget_refill.tv_sec += 5;
 	while (n_children > 0 && parent_loop())
 		/* Nothing else */;
 
-	xlog(LOG_NOTICE, NULL, "all children exited");
+	if (restart_budget <= 0 && !shutdown_triggered) {
+		status = 1;
+		xlog(LOG_CRIT, NULL, "backend keeps dying; exiting");
+	} else
+		xlog(LOG_NOTICE, NULL, "all children exited");
 	if (!foreground)
 		unlink(mdrd_conf.pid_file);
 	cleanup();
-	return 0;
+	return status;
 }

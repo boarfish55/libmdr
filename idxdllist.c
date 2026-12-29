@@ -16,8 +16,10 @@ idxdllist_tree_cmp(const void *a1, const void *a2)
 	return i1->cmp(i1->data, i2->data);
 }
 
+#pragma GCC visibility push(hidden)
 RB_PROTOTYPE(idxdllist_tree, idxdllist_item, entry, idxdllist_tree_cmp);
 RB_GENERATE(idxdllist_tree, idxdllist_item, entry, idxdllist_tree_cmp);
+#pragma GCC visibility pop
 
 int
 idxdllist_init(struct idxdllist *ll, int (*cmp)(const void *, const void *))

@@ -1,0 +1,63 @@
+This directory holds message spec drop-ins for programs linked against
+libmdr.  It is read by mdr_load_specs(3) at startup, after /etc/mdr.spec.
+
+Only files whose names end in ".spec" are read; everything else, this
+README included, is ignored.  That keeps editor backups and package
+leftovers from being parsed.  Files are loaded in lexicographic order of
+their names, so a numeric prefix makes the order explicit:
+
+	50-myapp.spec
+
+A "#" begins a comment which runs to the end of the line, either on a
+line of its own or following an entry.  Every line must be terminated by
+a newline, the last one included: a file whose final line is unterminated
+is rejected rather than quietly parsed without it.
+
+Each application ships its own drop-in.  Do not edit another program's
+file: a package upgrade will overwrite it.
+
+Domains
+-------
+
+Every spec entry names a 32-bit domain, which must be declared before it
+is used, either earlier in the same file or in a file loaded earlier:
+
+	domain 0x12345678 my	# Ref.: https://example.com/myapp
+
+	# Domain:Code:Variant     Label     Spec
+	0x12345678:0x0001:0x0000  my.login  s:user,b:token
+	0x12345678:0x0002:0x0000  my.ping   -
+
+The same domain may be declared in more than one file as long as the
+number and the label match exactly, so repeating the declaration in every
+file that uses it is good practice.  Each file then stands on its own,
+independent of load order, and states which part of the number space it
+claims.
+
+Domains 0x00000000 through 0x0000000f are reserved for mdr itself.
+
+Domains with the high bit set, 0x80000000 and above, are reserved for
+private use.  Numbers in that half are never assigned to distributed
+software, so a locally written program can take one without any risk of
+colliding with a domain that arrives later in a package.  They carry no
+guarantee of uniqueness beyond the site that chose them, so anything
+meant to be distributed must allocate outside that half.  The base
+/etc/mdr.spec shipped with mdr is the public registry for the rest of the
+space; to have a domain recorded there, write to <plalonde@overnet.ca>
+and provide an email address or a URL to list as its reference.  Each
+domain in that file carries a trailing comment naming who owns it.
+
+Conflicts are fatal
+-------------------
+
+A duplicate DCV, a duplicate label, or a domain whose number and label
+disagree with an earlier declaration is an error rather than an override.
+The load is aborted, mdr_load_specs(3) fails, and a program that needs
+the registry has nothing to fall back on.  This is deliberate: two
+definitions of one DCV would let two programs decode the same bytes
+differently, which is worth failing loudly at startup instead of
+discovering on the wire.
+
+There is no way for a drop-in to replace a spec declared by another file.
+
+See mdr.spec(5) for the full format, and mdr(3) for the library.

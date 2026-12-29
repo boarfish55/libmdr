@@ -101,20 +101,24 @@ or
 if no such session exists.
 This is the inverse of
 .Fn tlsev_fd
-and is useful when a callback receives only a file descriptor (for
-example, in
-.Fn tlsev_add_fd_cb )
-and needs to resolve it to a session.
+and is useful when only a file descriptor is known, for example one
+forwarded to a backend process and echoed back in its reply.
+Since descriptors are reused, compare
+.Fn tlsev_id
+on the result with the identifier recorded alongside the descriptor
+before acting on it.
 .Pp
 .Fn tlsev_get_by_ctx
 returns the
 .Vt "struct tlsev *"
 associated with an
-.Xr SSL_CTX 3
+.Vt X509_STORE_CTX
 certificate-verification context, by extracting the
 .Vt "SSL *"
 from
 .Fa ctx
+with
+.Xr X509_STORE_CTX_get_ex_data 3
 and consulting per-session external data set by the listener.
 This is the canonical way to recover the session pointer from inside a
 .Xr SSL_CTX_set_verify 3
@@ -137,10 +141,11 @@ when the requested information is not available.
 None of these functions set
 .Va errno .
 .Sh SEE ALSO
+.Xr SSL_CTX_set_verify 3 ,
 .Xr tlsev_init 3 ,
 .Xr tlsev_reply 3 ,
 .Xr tlsev_set_socket_timeouts 3 ,
-.Xr SSL_CTX_set_verify 3 ,
+.Xr X509_STORE_CTX_get_ex_data 3 ,
 .Xr X509_up_ref 3
 .Sh HISTORY
 The

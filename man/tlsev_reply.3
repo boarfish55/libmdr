@@ -147,22 +147,42 @@ could not allocate memory for the encrypted output.
 The amount of buffered output would exceed
 .Dv INT_MAX
 bytes.
-.It Bq Er EIO
-Registering for write-readiness via
+.It Bq Er EBADF
+.Fa t
+was closed earlier in the current event-loop iteration.
+.El
+.Pp
+.Fn tlsev_reply
+may also fail with any
+.Va errno
+returned by
 .Xr kevent 2
 or
 .Xr epoll_ctl 2
-failed.
-The connection is closed before
-.Fn tlsev_reply
-returns; the caller must not use
+when registering for write readiness.
+The bytes are then queued but the connection will not be polled for
+writes; the caller should dispose of it, typically with
+.Fn tlsev_drain .
+.Pp
+.Fn tlsev_hold
+fails with
+.Bq Er EBADF
+if
 .Fa t
-afterward.
-.El
+was closed earlier in the current event-loop iteration, and may also
+fail with any
+.Va errno
+returned by
+.Xr kevent 2
+or
+.Xr epoll_ctl 2 .
+.Pp
+.Fn tlsev_drain
+on a connection that is already closed does nothing.
 .Sh SEE ALSO
+.Xr SSL_write 3 ,
 .Xr tlsev_init 3 ,
-.Xr tlsev_peer 3 ,
-.Xr SSL_write 3
+.Xr tlsev_peer 3
 .Sh HISTORY
 The
 .Nm tlsev

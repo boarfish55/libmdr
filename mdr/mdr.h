@@ -14,10 +14,27 @@
 
 __BEGIN_DECLS
 
+#define MDR_DOMAIN_MAX_LENGTH 64
+#define MDR_LABEL_MAX_LENGTH  128
+#define MDR_SPEC_SUFFIX       ".spec"
+
+/*
+ * Default location for the base MDR spec and drop-in directory.
+ */
+#define MDR_SPEC_PATH         "/etc/mdr.spec"
+#define MDR_SPEC_DIR          "/etc/mdr.spec.d"
+
+struct mdr_def_field {
+	uint8_t type;
+	char    label[MDR_LABEL_MAX_LENGTH + 1];
+};
+
 struct mdr_def {
-	uint64_t    dcv;     /* domain/code/variant */
-	const char *label;
-	uint8_t     types[];
+	uint64_t              dcv;     /* domain/code/variant */
+	char                  label[MDR_LABEL_MAX_LENGTH + 1];
+	struct mdr_def_field *fields;
+	int                   field_count;
+	int                   field_cap;
 };
 
 enum mdr_type {
@@ -61,13 +78,20 @@ enum mdr_type {
 	MDR_LAST = 255
 };
 
+struct mdr_spec_field {
+	uint8_t  type;
+	char    *label;
+};
+
 struct mdr_spec {
-	RB_ENTRY(mdr_spec)  entry;
-	char               *label;
-	uint64_t            dcv;
-	size_t              vec_size;
-	size_t              types_count;
-	uint8_t             types[];
+	RB_ENTRY(mdr_spec)     entry;   /* by DCV */
+	char                  *label;
+	uint64_t               dcv;
+	size_t                 vec_size;
+	size_t                 field_count;
+	struct mdr_spec_field *fields;
+	RB_ENTRY(mdr_spec)     lentry;  /* by label */
+	uint64_t               base_sz; /* Size used by known-sized fields */
 };
 
 union mdr_trace_id {
@@ -95,19 +119,13 @@ struct mdr {
 	 */
 	uint32_t *features;
 #define MDR_FNONE      0x00000000
-#define MDR_FTAILBYTES 0x00000001 /* Arbitrary bytes follow the strucutred
-				     payload. Useful for large data that
-				     we don't want to load in memory all at
-				     once. */
-#define MDR_FSTREAMID  0x00000002 /* A field with stream ID is present */
-#define MDR_FACCTID    0x00000004 /* A field with a generic accounting ID
-				     is present */
-#define MDR_FTRACEID   0x00000008 /* A field with a trace ID (e.g. UUID)
-				     is present */
+#define MDR_FSTREAMID  0x00000001 /* A stream ID is present */
+#define MDR_FACCTID    0x00000002 /* A generic accounting ID is present */
+#define MDR_FTRACEID   0x00000004 /* A 128-bit trace ID is present */
 #define MDR_FRESERVED  0x80000000 /* The first bit flag is reserved for
 				     a possible extension of more flag
 				     fields.  */
-#define MDR_FALL       0x0000000F /* Sum of all the above, except reserved. */
+#define MDR_FALL       0x00000007 /* Sum of all the above, except reserved. */
 
 	/*
 	 * Domain, code and variant is used to identify the data structure
@@ -119,20 +137,31 @@ struct mdr {
 	 * like adding new fields, optional fields, etc.
 	 */
 	uint64_t *dcv;         /* domain/code/variant */
-	uint64_t *tail_bytes;  /* tail bytes are NOT accounted for in size */
 	uint64_t *stream_id;
 	uint64_t *acct_id;
 	uint8_t  *trace_id;
 
 	/*
-	 * Internal only; not part of wire payload.
+	 * All fields that follow are internal only; not part of wire payload.
 	 */
 	const struct mdr_spec *spec;
+
+	/*
+	 * spec_fld_idx tracks the current field index from the spec so we can
+	 * resume packing/unpacking the right position. The field count is the
+	 * list of all fields in the spec with repeated sequences (RSEQ)
+	 * flattened.
+	 */
 	int                    spec_fld_idx;
+	int                    fld_open;
+	uint64_t               rsvb_req_sz;
+	uint64_t               mdr_req_sz;
+
 	void                  *buf;
 	size_t                 buf_sz;
 	void                  *pos;
 	int                    dyn;
+
 	/*
 	 * Used by umdr, when running umdr_init0() and we don't have
 	 * actual flags in the buffer yet.
@@ -265,10 +294,10 @@ struct umdr_vec_ah
 
 struct umdr_rseq_h
 {
-	uint32_t       length;
-	const void    *p;
-	const void    *end;
-	const uint8_t *types;
+	uint32_t                     length;
+	const void                  *p;
+	const void                  *end;
+	const struct mdr_spec_field *fields;
 };
 
 /* Unpacking MDR vector */
@@ -320,14 +349,14 @@ int32_t  umdr_vec_ai64(struct umdr_vec_ah *, int64_t *, int32_t);
 int32_t  umdr_vec_af32(struct umdr_vec_ah *, float *, int32_t);
 int32_t  umdr_vec_af64(struct umdr_vec_ah *, double *, int32_t);
 int32_t  umdr_vec_as(struct umdr_vec_ah *, const char **, int32_t);
-int32_t  umdr_vec_am(struct umdr_vec_ah *, struct mdr *, int32_t);
+int32_t  umdr_vec_am(struct umdr_vec_ah *, struct umdr *, int32_t);
 int32_t  umdr_rseq(struct umdr_rseq_h *, struct umdr_vec *, int32_t);
 
 #define MDR_FAIL -1
 
 size_t         mdr_hdr_size(uint32_t);
 uint64_t       mdr_mkdcv(uint32_t, uint16_t, uint16_t);
-ptrdiff_t      mdr_fill(void *, size_t, size_t *,
+ptrdiff_t      mdr_fill(void *, size_t, uint64_t *,
                    ssize_t(*)(void *, size_t, void *), void *);
 
 /*
@@ -339,9 +368,31 @@ ptrdiff_t      mdr_buf_from_BIO(BIO *, void *, size_t);
 
 ptrdiff_t      pmdr_init(struct pmdr *, void *, size_t, uint32_t);
 void           pmdr_free(struct pmdr *);
+
 ptrdiff_t      pmdr_pack(struct pmdr *, const struct mdr_spec *,
                    struct pmdr_vec *, size_t);
-ptrdiff_t      pmdr_add_tail_bytes(struct pmdr *, uint64_t);
+ptrdiff_t      pmdr_pack_begin(struct pmdr *, const struct mdr_spec *);
+ptrdiff_t      pmdr_pack_some(struct pmdr *, struct pmdr_vec *, size_t);
+ptrdiff_t      pmdr_pack_finish(struct pmdr *);
+ptrdiff_t      pmdr_pack_rsvb(struct pmdr *, void **, uint64_t);
+ptrdiff_t      pmdr_pack_rsvb_begin(struct pmdr *, void **, uint64_t);
+ptrdiff_t      pmdr_pack_rsvb_finish(struct pmdr *, uint64_t);
+ptrdiff_t      pmdr_pack_u8(struct pmdr *, uint8_t);
+ptrdiff_t      pmdr_pack_u16(struct pmdr *, uint16_t);
+ptrdiff_t      pmdr_pack_u32(struct pmdr *, uint32_t);
+ptrdiff_t      pmdr_pack_u64(struct pmdr *, uint64_t);
+ptrdiff_t      pmdr_pack_i8(struct pmdr *, int8_t);
+ptrdiff_t      pmdr_pack_i16(struct pmdr *, int16_t);
+ptrdiff_t      pmdr_pack_i32(struct pmdr *, int32_t);
+ptrdiff_t      pmdr_pack_i64(struct pmdr *, int64_t);
+ptrdiff_t      pmdr_pack_f32(struct pmdr *, float);
+ptrdiff_t      pmdr_pack_f64(struct pmdr *, double);
+ptrdiff_t      pmdr_pack_str(struct pmdr *, const char *);
+ptrdiff_t      pmdr_pack_mdr_reserve(struct pmdr *, void **, uint64_t);
+ptrdiff_t      pmdr_pack_mdr_begin(struct pmdr *, void **, uint64_t);
+ptrdiff_t      pmdr_pack_mdr_finish(struct pmdr *);
+ptrdiff_t      pmdr_pack_array(struct pmdr *, uint8_t, int32_t, void *);
+
 ptrdiff_t      pmdr_set_stream_id(struct pmdr *, uint64_t);
 ptrdiff_t      pmdr_set_acct_id(struct pmdr *, uint64_t);
 ptrdiff_t      pmdr_set_trace_id(struct pmdr *, const union mdr_trace_id *);
@@ -352,12 +403,12 @@ int            pmdr_dcv_match(const struct pmdr *, uint64_t, uint64_t);
 void          *pmdr_buf(struct pmdr *);
 uint64_t       pmdr_size(const struct pmdr *);
 ptrdiff_t      pmdr_tell(const struct pmdr *);
+ptrdiff_t      pmdr_avail(const struct pmdr *);
 uint32_t       pmdr_features(const struct pmdr *);
 uint32_t       pmdr_domain(const struct pmdr *);
 uint16_t       pmdr_code(const struct pmdr *);
 uint16_t       pmdr_variant(const struct pmdr *);
 uint64_t       pmdr_dcv(const struct pmdr *);
-uint64_t       pmdr_tail_bytes(const struct pmdr *, void **dst);
 int            pmdr_print(FILE *, const struct pmdr *);
 
 ptrdiff_t      umdr_init(struct umdr *, const void *, size_t, uint32_t);
@@ -374,20 +425,20 @@ uint32_t       umdr_domain(const struct umdr *);
 uint16_t       umdr_code(const struct umdr *);
 uint16_t       umdr_variant(const struct umdr *);
 uint64_t       umdr_dcv(const struct umdr *);
-uint64_t       umdr_tail_bytes(const struct umdr *, void **dst);
 uint64_t       umdr_stream_id(const struct umdr *);
 uint64_t       umdr_acct_id(const struct umdr *);
 const uint8_t *umdr_trace_id(const struct umdr *);
 int            umdr_dcv_match(const struct umdr *, uint64_t, uint64_t);
 int            umdr_print(FILE *, const struct umdr *);
 
-int                    mdr_register_builtin_specs(void);
-const struct mdr_spec *mdr_register_spec(struct mdr_def *);
-const struct mdr_spec *mdr_registry_get(uint64_t);
-void                   mdr_registry_clear(void);
+int                    mdr_load_specs(char *const *, void(*)(const char *));
+void                   mdr_clear_specs(void);
+const struct mdr_spec *mdr_get_spec(uint64_t);
+const struct mdr_spec *mdr_get_spec_by_label(const char *);
 
 uint64_t               mdr_spec_base_sz(const struct mdr_spec *, uint64_t);
 size_t                 mdr_spec_vlen(const struct mdr_spec *);
+const char            *mdr_type_name(uint8_t);
 
 #define MDR_DCV(domain, code, variant) \
     (((uint64_t)(domain) << 32) | ((uint64_t)(code) << 16) | (uint64_t)(variant))
@@ -433,11 +484,11 @@ enum mdr_err_code {
 	MDR_ERR_LOCAL = 1073741824,
 };
 #define MDR_DCV_MDR_TEST           MDR_DCV(0x00000000, 0x0004, 0x0000)
+extern const struct mdr_spec *mdr_msg_null;
 extern const struct mdr_spec *mdr_msg_ping;
 extern const struct mdr_spec *mdr_msg_pong;
 extern const struct mdr_spec *mdr_msg_ok;
 extern const struct mdr_spec *mdr_msg_error;
-extern const struct mdr_spec *mdr_msg_test;
 
 /* Messages exchanged between mdrd and its backend */
 #define MDR_DOMAIN_MDRD          MDR_DCV(0x00000001, 0, 0)

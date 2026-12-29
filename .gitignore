@@ -20,6 +20,7 @@ mdrd_backend_echo
 flatconf_tests
 xlog_tests
 flatconf.c
+mdr_reg.c
 cov-int/
 debian/*.ex
 debian/tmp/
@@ -31,3 +32,16 @@ debian/debhelper-build-stamp
 debian/*.log
 debian/*.substvars
 testdata/
+fuzz/fuzz_umdr_print
+fuzz/fuzz_umdr_unpack
+fuzz/gen_corpus
+fuzz/corpus/
+fuzz/*_crash/
+crash-*
+leak-*
+timeout-*
+fuzz-*.log
+fuzz/*.cov
+fuzz/*.profraw
+fuzz/*.profdata
+fuzz/coverage_mdr.txt

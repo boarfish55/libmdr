@@ -17,6 +17,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <mdr/mdr.h>
 #include <mdr/util.h>
 #include <mdr/xlog.h>
 
@@ -300,6 +301,18 @@ spawnproc_init(struct spawnproc *sp, int nochdir, const char *execpromises,
 		    unveil("/usr/lib", "r") == -1 ||
 		    unveil("/usr/local/lib", "r") == -1) {
 			xlog_strerror(LOG_ERR, errno, "%s: unveil", __func__);
+			_exit(1);
+		}
+
+		/*
+		 * Most programs linking libmdr read the spec registry at
+		 * startup so we should allow them here. Either path may
+		 * legitimately be absent so we tolerate ENOENT.
+		 */
+		if ((unveil(MDR_SPEC_PATH, "r") == -1 && errno != ENOENT) ||
+		    (unveil(MDR_SPEC_DIR, "r") == -1 && errno != ENOENT)) {
+			xlog_strerror(LOG_ERR, errno,
+			    "%s: unveil: mdr spec registry", __func__);
 			_exit(1);
 		}
 		for (i = 0; perms[i] != NULL; i++) {
@@ -728,4 +741,94 @@ clock_gettime_x(clockid_t clockid, struct timespec *tp)
 		xlog_strerror(LOG_CRIT, errno, "clock_gettime");
 		abort();
 	}
+}
+
+static int
+hexval(int c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	errno = EINVAL;
+	return -1;
+}
+
+/*
+ * Decode a hex string into at most dst_sz bytes. A few formats are
+ * allowed:
+ *
+ *   x01x02x03 - 3 bytes
+ *   010203    - 3 bytes, same thing
+ *   0x010203  - same
+ *
+ */
+ssize_t
+hex2bin(uint8_t *dst, size_t dst_sz, const char *src)
+{
+	size_t      i;
+	int         hi, lo, xform;
+	const char *p = src;
+
+	if (dst == NULL || src == NULL) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	if (p[0] == '0' && p[1] == 'x')
+		p += 2;
+
+	xform = (*p == 'x');
+
+	for (i = 0; *p != '\0'; i++) {
+		if (i >= dst_sz) {
+			errno = EOVERFLOW;
+			return -1;
+		}
+
+		if (xform && *p++ != 'x') {
+			errno = EINVAL;
+			return -1;
+		}
+
+		if ((hi = hexval(*p++)) == -1)
+			return -1;
+		if ((lo = hexval(*p++)) == -1)
+			return -1;
+
+		dst[i] = (hi << 4) | lo;
+	}
+	return i;
+}
+
+uint64_t
+be64buftoh(const void *p)
+{
+	uint64_t v;
+	memcpy(&v, p, sizeof(uint64_t));
+	return be64toh(v);
+}
+
+uint32_t
+be32buftoh(const void *p)
+{
+	uint32_t v;
+	memcpy(&v, p, sizeof(uint32_t));
+	return be32toh(v);
+}
+
+void
+htobe64buf(void *p, uint64_t v)
+{
+	v = htobe64(v);
+	memcpy(p, &v, sizeof(uint64_t));
+}
+
+void
+htobe32buf(void *p, uint32_t v)
+{
+	v = htobe32(v);
+	memcpy(p, &v, sizeof(uint32_t));
 }

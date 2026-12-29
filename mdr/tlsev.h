@@ -8,6 +8,7 @@
 
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/queue.h>
 #include <sys/tree.h>
 #include <openssl/bio.h>
 #include <openssl/x509.h>
@@ -32,9 +33,20 @@ __BEGIN_DECLS
 
 struct tlsev;
 
-struct tlsev_fd_cb {
-	int  fd;
-	int  (*cb)(int fd);
+struct tlsev_fd {
+	int      fd;
+#define TLSEV_NONE   0x00
+#define TLSEV_READ   0x01
+#define TLSEV_WRITE  0x02
+	uint8_t  evfilter;
+	uint8_t  saved_evfilter;
+	/*
+	 * Callback should return -1 on error if errno is set, 0 on an error
+	 * that's handled internally, or normal backend termination. Otherwise
+	 * a positive value is returned to indicate we should keep processing.
+	 */
+	int      (*cb)(struct tlsev_fd *, uint8_t, void *);
+	void    *args;
 };
 
 struct tlsev_peer {
@@ -67,16 +79,23 @@ struct tlsev_counters {
 
 struct tlsev_listener {
 	SSL_CTX                *ctx;
-	int                    *lsock;
+	struct tlsev_fd        *lsock;
 	size_t                  lsock_len;
 	int                     socket_timeout_min;
 	int                     socket_timeout_max;
+	int                     socket_nodelay;
 	int                     tlsev_data_idx;
 	uint64_t                next_id;
 	struct idxdllist        tlsev_store;
 	struct tlsev_peer_tree  peer_tree;
+	/*
+	 * Closed but not yet freed; see tlsev_close(). Emptied at the
+	 * end of every tlsev_poll() iteration.
+	 */
+	TAILQ_HEAD(, tlsev)     closed;
 	struct timespec         last_purge;
 	volatile sig_atomic_t   shutdown_triggered;
+
 
 	struct tlsev_counters   counters;
 	int                     active_clients;
@@ -111,25 +130,59 @@ struct tlsev_listener {
 	 * since it is about to be closed.
 	 */
 	void (*outbuf_drained_cb)(struct tlsev *, void *);
-
-	struct tlsev_fd_cb    *fd_callbacks;
-	size_t                 fd_callbacks_sz;
-	size_t                 fd_callbacks_used;
 };
 
 struct tlsev {
 	struct tlsev_listener *listener;
 	uint64_t               id;
-	int                    fd;
-	int                    reads_paused;
-	int                    held;
+	struct tlsev_fd        tfd;
 	int                    rcvlowat;
 	int                    tlswant;
+
+	/*
+	 * Reads are paused to cause backpressure. This is set after a partial
+	 * write to the raw socket after reading from our BIO, meaning the
+	 * TCP send buffer is full.
+	 */
+	int                    reads_paused;
+
+	/*
+	 * Caller requested that we pause reads. In effect this is like
+	 * reads_paused but is decided by the user if they wish to implement
+	 * their own throttling.
+	 */
+	int                    held;
+
+	/*
+	 * drain is set when we want to send all pending data to the peer
+	 * before closing.
+	 */
 	int                    drain;
+
+	/*
+	 * SSL_shutdown was called to issue a TLS close_notify. This means
+	 * we no longer have pending writes, besides the close_notify itself
+	 */
+	int                    ssl_shutdown;
+
+	/*
+	 * A shutdown(SHUT_WR) was issued on the socket. All that's left
+	 * is to wait for the read() == 0 from the client.
+	 */
+	int                    wr_closed;
+
+	/* peer_eof is set when we see the end of the stream from our peer */
+	int                    peer_eof;
+
 	struct timespec        last_used_at;
 
-	int                    poll_reads;
-	int                    poll_writes;
+	/*
+	 * closed is set when close() was called on the socket. That socket
+	 * is then added to a TAILQ to free up resources after we're done
+	 * doing I/O.
+	 */
+	int                    closed;
+	TAILQ_ENTRY(tlsev)     closed_entry;
 
 	SSL                   *ssl;
 	BIO                   *r;
@@ -161,14 +214,13 @@ int                  tlsev_init(struct tlsev_listener *, int *, size_t,
                          void (*in_cb_data_free)(struct tlsev *, void *));
 int                  tlsev_set_socket_timeouts(struct tlsev_listener *,
                          int, int);
+int                  tlsev_set_socket_nodelay(struct tlsev_listener *, int);
 int                  tlsev_set_max_conns_per_ip(struct tlsev_listener *,
                          uint16_t);
 int                  tlsev_auto_rcv_lowat(struct tlsev_listener *, int);
 int                  tlsev_set_outbuf_drained_cb(struct tlsev_listener *,
                          void (*)(struct tlsev *, void *));
-int                  tlsev_add_fd_cb(struct tlsev_listener *,
-                         struct tlsev_fd_cb *);
-void                 tlsev_del_fd_cb(struct tlsev_listener *, size_t);
+int                  tlsev_fd_set(struct tlsev_listener *, struct tlsev_fd *);
 void                 tlsev_destroy(struct tlsev_listener *);
 int                  tlsev_run(struct tlsev_listener *,
                          int(*)(struct tlsev_listener *, void *), void *);

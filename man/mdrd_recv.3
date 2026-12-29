@@ -7,20 +7,43 @@
 .Dt MDRD_RECV 3
 .Os
 .Sh NAME
+.Nm mdrd_backend_init ,
+.Nm mdrd_backend_free ,
 .Nm mdrd_recv ,
-.Nm mdrd_beout ,
+.Nm mdrd_beout_begin ,
+.Nm mdrd_beout_finish ,
+.Nm mdrd_beout_abort ,
 .Nm mdrd_beout_ok ,
 .Nm mdrd_beout_error ,
-.Nm mdrd_besession_set_data ,
-.Nm mdrd_purge_all_sessions ,
-.Nm mdrd_purge_sessions_cb
+.Nm mdrd_beout_close ,
+.Nm mdrd_backend_flush ,
+.Nm mdrd_backend_pending ,
+.Nm mdrd_backend_abort ,
+.Nm mdrd_besession_set_data
 .Nd backend-side API for an mdrd-spawned service
 .Sh SYNOPSIS
 .In mdr/mdrd.h
-.Ft ptrdiff_t
-.Fn mdrd_recv "struct mdrd_recvhdl *mrh" "int timeout_ms"
 .Ft int
-.Fn mdrd_beout "const struct mdrd_besession *sess" "uint32_t flags" "const struct pmdr *msg"
+.Fn mdrd_backend_init "struct mdrd_backend *mdrb" "int in_fd" "int out_fd"
+.Ft int
+.Fo mdrd_backend_free
+.Fa "struct mdrd_backend *mdrb"
+.Fa "void (*cb)(struct mdrd_besession *, void *)"
+.Fa "void *cbargs"
+.Fc
+.Ft ptrdiff_t
+.Fn mdrd_recv "struct mdrd_backend *mdrb" "int timeout_ms"
+.Ft int
+.Fo mdrd_beout_begin
+.Fa "const struct mdrd_besession *sess"
+.Fa "uint32_t flags"
+.Fa "void **msg_dst"
+.Fa "uint64_t *msg_dst_sz"
+.Fc
+.Ft int
+.Fn mdrd_beout_finish "const struct mdrd_besession *sess"
+.Ft int
+.Fn mdrd_beout_abort "const struct mdrd_besession *sess"
 .Ft int
 .Fn mdrd_beout_ok "const struct mdrd_besession *sess" "uint32_t flags"
 .Ft int
@@ -30,310 +53,515 @@
 .Fa "uint32_t errcode"
 .Fa "const char *errdesc"
 .Fc
+.Ft int
+.Fn mdrd_beout_close "const struct mdrd_besession *sess"
+.Ft int
+.Fn mdrd_backend_flush "struct mdrd_backend *mdrb"
+.Ft uint64_t
+.Fn mdrd_backend_pending "struct mdrd_backend *mdrb"
+.Ft int
+.Fn mdrd_backend_abort "struct mdrd_backend *mdrb"
 .Ft void
 .Fo mdrd_besession_set_data
 .Fa "struct mdrd_besession *sess"
 .Fa "void *data"
 .Fa "void (*free_data)(void *)"
 .Fc
-.Ft int
-.Fo mdrd_purge_all_sessions
-.Fa "struct mdrd_recvhdl *mrh"
-.Fa "void (*cb)(struct mdrd_besession *, void *)"
-.Fa "void *cbargs"
-.Fc
-.Ft int
-.Fo mdrd_purge_sessions_cb
-.Fa "struct mdrd_recvhdl *mrh"
-.Fa "time_t age_seconds"
-.Fa "void (*cb)(struct mdrd_besession *, void *)"
-.Fa "void *cbargs"
-.Fc
 .Sh DESCRIPTION
-These functions implement the back-end half of the mdrd request/response
+These functions implement the backend half of the mdrd request/response
 protocol.
-A back-end process is spawned by
-.Xr mdrd 8 ,
-inherits its standard input from a pipe connected to mdrd, and uses
+A backend process is spawned by
+.Xr mdrd 8
+with its standard input and standard output connected to mdrd through
+pipes.
+It initializes a
+.Vt struct mdrd_backend
+with
+.Fn mdrd_backend_init ,
+calls
 .Fn mdrd_recv
-in a loop to receive client requests and the
-.Fn mdrd_beout
-family to send responses back.
+in a loop to receive client messages, and replies with the
+.Fn mdrd_beout_*
+functions.
 .Pp
 Per-client state is tracked in
-.Vt "struct mdrd_besession" ,
-keyed by the unique session identifier mdrd assigns at accept time.
-Sessions persist across requests from the same client and are torn down
-when mdrd reports the client has closed, when the back-end explicitly
-flags
-.Dv MDRD_BEOUT_FCLOSE
-on a response, or when the back-end frees them with
-.Fn mdrd_purge_all_sessions .
+.Vt struct mdrd_besession ,
+keyed by the unique session identifier mdrd assigns when the client
+connects.
+Sessions persist across messages from the same client and are freed
+when mdrd reports the client has gone, when the backend replies with
+.Dv MDRD_BEOUT_FCLOSE ,
+or when the backend shuts down with
+.Fn mdrd_backend_free .
+.Ss Concurrency
+Each mdrd prefork process spawns one backend, and every client served
+by that prefork shares it.
+mdrd writes client messages to the backend one at a time, whole and in
+the order it dispatches them, so messages from different clients are
+interleaved on the backend's standard input.
+mdrd does not wait for a reply before forwarding the next message:
+replies may come later, out of order, or not at all, and a backend may
+interleave replies to several sessions.
 .Pp
+The backend is the only consumer of that stream, so a backend that
+blocks while handling one message stalls every client of its prefork.
+Once the pipe fills, mdrd stops forwarding, the clients' receive queues
+fill up to
+.Cm max_recv_queue_size ,
+and reads from the clients are suspended.
+A backend with slow work, such as a large transfer or a call to another
+service, should split it into steps and keep calling
 .Fn mdrd_recv
-reads one message from mdrd into
-.Fa mrh\->buf
-.Pq sized by Fa mrh\->bufsz ,
-waiting up to
-.Fa timeout_ms
-milliseconds for input.
-On success, populates
-.Fa mrh\->msg
-with the decoded client message (if any) and
-.Fa mrh\->session
-with the session it belongs to.
-The function transparently handles the protocol's message kinds:
-.Bl -tag -width "MDR_DCV_MDRD_BEBACKOFF"
-.It Dv MDR_DCV_MDRD_BEIN
-A request from a client.
-A new session is created on first contact;
-.Fa mrh\->session\->is_new
-is set to 1 the first time the back-end sees a given session.
-.Fa mrh\->msg
-points at the client's application-level message.
-The client's message is forwarded intact, so any
-.Sy stream_id
-the client set travels with it and can be read from
-.Fa mrh\->msg
-with
-.Xr umdr_stream_id 3 .
-mdrd itself is agnostic to it: it neither inspects nor acts on the
-.Sy stream_id ,
-and back-pressure is always applied to the whole session
-.Pq see Dv MDR_DCV_MDRD_BEBACKOFF ,
-never to an individual stream.
-A back-end that wants to run several client operations concurrently
-over one session is therefore responsible for demultiplexing them by
-.Sy stream_id
-and for echoing it onto each reply with
-.Xr pmdr_set_stream_id 3
-so the client can correlate responses.
-.It Dv MDR_DCV_MDRD_BECLOSE
-mdrd reports the client has closed.
-If
-.Fa mrh\->close_cb
-is not
-.Dv NULL ,
-it is first invoked with a pointer to the
-.Vt struct mdrd_besession
-being closed
-.Pq or Dv NULL if mdrd no longer tracks the session ,
-giving the back-end a chance to discard per-session state of its own;
-its return value is ignored.
-The pointer must not be retained past the call: the corresponding
-session is freed automatically before
-.Fn mdrd_recv
-returns; the back-end need not respond.
-The function loops internally and continues reading until a
-.Dv MDR_DCV_MDRD_BEIN
-arrives or the timeout expires.
-.It Dv MDR_DCV_MDRD_BESESSERR
-mdrd reports it could not deliver a previous back-end response
-.Pq client gone, fd mismatched, etc. .
-Treated identically to
-.Dv MDR_DCV_MDRD_BECLOSE ,
-except that the callback slot is
-.Fa mrh\->session_err_cb :
-the session is freed and the loop continues.
-.It Dv MDR_DCV_MDRD_BEBACKOFF
-mdrd reports that a client's outgoing buffer has exceeded its limit and
-that the back-end should stop sending responses for this session until
-a matching
-.Dv MDR_DCV_MDRD_BERESUME
-arrives.
-If
-.Fa mrh\->backoff_cb
-is not
-.Dv NULL ,
-it is invoked with a pointer to the
-.Vt struct mdrd_besession
-.Pq or Dv NULL if mdrd no longer tracks the session ;
-a return of \-1 causes the session to be freed as for
-.Dv MDR_DCV_MDRD_BECLOSE .
-Unlike the close callbacks, the session is not freed on a return of 0,
-so the back-end may keep the pointer to resume the transfer later.
-If no callback is set, the message is logged and otherwise ignored.
-The loop continues reading in all cases.
-Honoring the backoff is cooperative: mdrd does not enforce it, and a
-back-end that keeps responding simply keeps growing mdrd's buffer for
-that client.
-.It Dv MDR_DCV_MDRD_BERESUME
-mdrd reports that the client's outgoing buffer has drained and
-responses for this session may flow again.
-Dispatched through
-.Fa mrh\->resume_cb
-under the same conventions as
-.Fa mrh\->backoff_cb .
+between them, or hand it off to another process or thread.
+.Pp
+Each reply must be one complete mdr message no larger than
+.Ev MDRD_MAX_BACKEND_MSG_SIZE ,
+written without interleaving with another reply; the
+.Fn mdrd_beout_*
+functions take care of this.
+A reply that cannot be parsed, or the backend exiting, makes mdrd
+disconnect every client of the prefork.
+.Ss Initialization
+.Fn mdrd_backend_init
+prepares
+.Fa mdrb
+to read from
+.Fa in_fd
+and write to
+.Fa out_fd ,
+normally 0 and 1.
+The spec registry must already be loaded
+.Pq see Xr mdr 3 ,
+since the backend needs the mdrd and error message specs.
+.Pp
+Buffer sizes come from the environment mdrd sets up for its backends:
+.Bl -tag -width "MDRD_MAX_BACKEND_MSG_SIZE"
+.It Ev MDRD_MAX_CLIENT_MSG_SIZE
+The largest client message mdrd forwards.
+Defaults to
+.Dv MDRD_MAX_CLIENT_MSG_SIZE_DEFAULT
+(16384).
+.It Ev MDRD_MAX_BACKEND_MSG_SIZE
+The largest reply, header included, the backend may send to a client.
+Defaults to
+.Dv MDRD_MAX_BACKEND_MSG_SIZE_DEFAULT
+(16384) and must be at least
+.Dv MDRD_MAX_BACKEND_MSG_SIZE_LBOUND
+(512).
+.It Ev MDRD_MAX_CERT_SIZE
+The largest DER-encoded client certificate mdrd forwards.
+Defaults to
+.Dv MDRD_MAX_CERT_SIZE_DEFAULT
+(8192).
 .El
 .Pp
-If the previous response flagged
-.Dv MDRD_BEOUT_FCLOSE ,
-the corresponding session is freed at the start of the next
-.Fn mdrd_recv
-call.
-This is why responses must always be sent via the
-.Fn mdrd_beout
-family, which sets the close flag on the session, and not by writing
-directly to standard output.
+.Fn mdrd_backend_init
+zeroes
+.Fa mdrb ,
+so the following optional callbacks are set in it afterward.
+Each receives the affected session, or
+.Dv NULL
+if the backend no longer tracks it:
+.Bl -tag -width "session_err_cb"
+.It Fa close_cb
+The client has disconnected.
+The return value is ignored and the session is freed after the call,
+so the pointer must not be kept.
+.It Fa session_err_cb
+mdrd could not deliver an earlier reply, because the client is gone.
+Handled like
+.Fa close_cb .
+.It Fa backoff_cb
+The client's outgoing buffer in mdrd has grown past
+.Cm max_send_queue_size
+.Pq see Xr mdrd.conf 5 ;
+the backend should stop sending to this session until
+.Fa resume_cb
+is called.
+Returning \-1 frees the session; otherwise it is kept, so the backend
+may hold on to the pointer to resume the transfer later.
+Without a callback the message is only logged.
+Backing off is cooperative: mdrd keeps buffering if the backend keeps
+sending.
+.It Fa resume_cb
+The client's outgoing buffer has drained; replies may flow again.
+Same conventions as
+.Fa backoff_cb .
+.El
 .Pp
-.Fn mdrd_beout
-sends an application-level message
-.Fa msg
-to the client of session
-.Fa sess .
-.Fa flags
-is a bitwise-OR of
-.Dv MDRD_BEOUT_FNONE
+.Fn mdrd_backend_free
+frees every session, passing each one to
+.Fa cb ,
+with
+.Fa cbargs ,
+right before freeing it;
+.Fa cb
+may be
+.Dv NULL .
+It then releases the buffers allocated by
+.Fn mdrd_backend_init .
+It is meant for shutdown: sessions whose clients are still connected are
+freed too, and since mdrd only sends a client's certificate with its
+first message, a backend that keeps running after
+.Fn mdrd_backend_free
 and
-.Dv MDRD_BEOUT_FCLOSE ;
-setting the latter requests mdrd to drain and close the client
-connection after delivering the response.
+.Fn mdrd_backend_init
+sees those clients again without a certificate.
+.Ss Receiving
+.Fn mdrd_recv
+first finishes sending any reply still buffered from the previous
+call, then reads the next message from mdrd.
+On success,
+.Fa mdrb\->msg
+points to the client's message, a
+.Vt struct umdr
+that can be decoded with
+.Xr mdr 3 ,
+and
+.Fa mdrb\->session
+to the session it came from.
+Both stay valid until the next call to
+.Fn mdrd_recv .
+.Pp
+A session is created on a client's first message, with
+.Fa is_new
+set to 1; it is 0 on later messages.
+The session also carries the client's identifier
+.Pq Fa id ,
+its address
+.Pq Fa peer No and Fa peer_len ,
+and its certificate
+.Pq Fa cert ,
+or
+.Dv NULL
+if the client did not present one.
+mdrd only sends the certificate with a client's first message.
+.Pp
+mdrd forwards the client's message as is, so a
+.Sy stream_id
+set by the client travels with it and can be read with
+.Fn umdr_stream_id .
+mdrd neither inspects nor acts on it, and back-pressure always applies
+to the whole session.
+A backend that runs several operations concurrently over one session
+must demultiplex them by
+.Sy stream_id
+itself, and echo it onto each reply with
+.Fn pmdr_set_stream_id .
+.Pp
+Control messages from mdrd, such as a client disconnecting, are handled
+inside
+.Fn mdrd_recv
+by dispatching to the callbacks above, and do not return to the caller.
+Malformed or unexpected messages from mdrd are answered with an error
+and skipped.
+.Pp
+.Fa timeout_ms
+bounds how long
+.Fn mdrd_recv
+waits for a complete message.
+A negative value waits indefinitely.
+Zero never waits: if no complete message is available,
+.Fn mdrd_recv
+fails with
+.Er EAGAIN ,
+which suits a backend that polls
+.Fa in_fd
+itself.
+.Ss Replying
+Replies are not tied one-to-one to client messages: a backend may
+answer a message with several replies, as when streaming a file, or
+with none.
+Only one reply can be buffered at a time.
+The reply is built in place in the backend's output buffer:
+.Bl -enum
+.It
+.Fn mdrd_beout_begin
+starts a reply to
+.Fa sess
+and stores in
+.Fa *msg_dst
+a buffer of
+.Fa *msg_dst_sz
+bytes, at most
+.Ev MDRD_MAX_BACKEND_MSG_SIZE .
+.It
+The backend packs one complete message into that buffer, for example
+with
+.Fn pmdr_init
+on
+.Fa *msg_dst
+followed by
+.Fn pmdr_pack
+or the step-by-step packing functions, or by copying an already packed
+message.
+.It
+.Fn mdrd_beout_finish
+completes the reply.
+It is sent by the next
+.Fn mdrd_recv
+or
+.Fn mdrd_backend_flush .
+.El
+.Pp
+.Fa flags
+is
+.Dv MDRD_BEOUT_FNONE ,
+or
+.Dv MDRD_BEOUT_FCLOSE
+to have mdrd close the client connection after delivering the reply.
+With
+.Dv MDRD_BEOUT_FCLOSE ,
+the session is freed at the start of the next
+.Fn mdrd_recv
+call if it is the session that call returned; otherwise it is freed
+once mdrd reports the client has gone.
+.Pp
+.Fn mdrd_beout_abort
+discards a reply that was started or finished but not yet sent, for
+example when packing failed.
+Calling
+.Fn mdrd_beout_begin
+again also discards an unfinished reply.
 .Pp
 .Fn mdrd_beout_ok
-is a convenience for sending a bare
-.Vt mdr_msg_ok
-acknowledgement when there is no payload to return.
-.Pp
+sends a bare OK message, and
 .Fn mdrd_beout_error
-sends an
-.Vt mdr_msg_error
-with the given numeric code and human-readable description.
-.Fa errcode
-is one of the
+an error message with the given
+.Fa errcode ,
+one of the
 .Vt enum mdr_err_code
-values.
+values, and description.
+Both wrap the begin and finish steps.
+.Fn mdrd_beout_error
+also tries to send the reply right away.
 .Pp
+.Fn mdrd_beout_close
+asks mdrd to close the client connection without sending it anything
+further; output already queued for the client is still delivered.
+It behaves like a reply with
+.Dv MDRD_BEOUT_FCLOSE
+and no message.
+.Pp
+A backend that only replies to the message
+.Fn mdrd_recv
+just returned never needs to flush: the next
+.Fn mdrd_recv
+call does it.
+A backend that sends to other sessions between calls, such as one
+streaming a file in many messages, must send each reply before starting
+the next one.
+.Fn mdrd_backend_flush
+writes out the finished reply.
+If
+.Fa out_fd
+is non-blocking and the pipe is full, it fails with
+.Er EAGAIN
+and should be retried once
+.Fa out_fd
+is writable.
+.Fn mdrd_backend_pending
+returns the number of bytes of the finished reply not yet written, or 0
+if there is none.
+.Fn mdrd_backend_abort
+is
+.Fn mdrd_beout_abort
+without a session.
+.Ss Session data and cleanup
 .Fn mdrd_besession_set_data
-attaches a per-session opaque value
+attaches an opaque pointer
 .Fa data
 to
 .Fa sess ,
-along with an optional destructor
+with an optional destructor
 .Fa free_data
-invoked when the session is freed.
-This is the canonical place for back-ends to keep per-connection state
-(authenticated identity, prepared statement handles, etc.).
-.Pp
-.Fn mdrd_purge_all_sessions
-frees every session in the table.
-Each session is passed to
-.Fa cb
-.Pq with Fa cbargs No forwarded unchanged
-immediately before it is freed, which is useful for logging or for
-finalising out-of-band state the back-end keeps separately from
-.Fa data ;
-pass
-.Dv NULL
-for
-.Fa cb
-when no such hook is needed.
-If
-.Fa mrh
-is non-NULL and
-.Fa mrh\->session
-is among the freed sessions, it is cleared so the handle stays safe to
-reuse.
-Pass
-.Dv NULL
-for
-.Fa mrh
-when no live recvhdl references these sessions, such as at shutdown.
-.Pp
-.Fn mdrd_purge_all_sessions
-frees sessions unconditionally, including those whose clients are still
-connected.
-Because mdrd transmits a client's certificate to the back-end only on
-the first message of a connection, a session freed while its client
-remains connected is rebuilt without its certificate on that client's
-next message.
-Back-ends that key on the client certificate should therefore only call
-this at teardown, or for clients they know to be gone.
-.Pp
-.Fn mdrd_purge_sessions_cb
-is deprecated and retained only for source compatibility.
-It forwards to
-.Fn mdrd_purge_all_sessions ,
-ignoring
-.Fa age_seconds :
-it frees every session rather than only those idle for at least
-.Fa age_seconds ,
-and no longer preserves
-.Fa mrh\->session .
-New code should call
-.Fn mdrd_purge_all_sessions
-directly.
+called when the session is freed.
+This is where backends keep per-client state, such as an authenticated
+identity or an operation in progress.
 .Sh RETURN VALUES
 .Fn mdrd_recv
 returns:
-.Bl -tag -width "> 0"
+.Bl -tag -width "MDR_FAIL"
 .It > 0
-The number of bytes consumed from mdrd to assemble the current message.
-.Fa mrh\->msg
+The size of the message from mdrd;
+.Fa mdrb\->msg
 and
-.Fa mrh\->session
+.Fa mdrb\->session
 are valid.
 .It 0
-End of stream from mdrd (the parent has closed the pipe); the back-end
-should exit.
+mdrd closed the pipe; the backend should exit.
 .It Dv MDR_FAIL
-Failure;
+Failure, with
 .Va errno
-is set, with
-.Er ETIMEDOUT
-indicating that
-.Fa timeout_ms
-elapsed without a full message arriving.
+set.
 .El
 .Pp
-.Fn mdrd_beout ,
-.Fn mdrd_beout_ok ,
-and
-.Fn mdrd_beout_error
-return 0 on success and \-1 on failure with
-.Va errno
-set
-.Po typically from
-.Xr write 2
-or
-.Xr pmdr_pack 3
-.Pc .
+.Fn mdrd_backend_pending
+returns the number of bytes described above.
 .Pp
-.Fn mdrd_purge_all_sessions
-and
-.Fn mdrd_purge_sessions_cb
-return the number of sessions freed.
+.Fn mdrd_backend_free
+returns the number of sessions freed, or
+.Dv MDR_FAIL
+if
+.Fa mdrb
+is
+.Dv NULL .
 .Pp
 .Fn mdrd_besession_set_data
 returns no value.
+.Pp
+The other functions return 0 on success and
+.Dv MDR_FAIL
+on failure with
+.Va errno
+set.
 .Sh EXAMPLES
-A minimal echo back-end:
+A minimal echo backend:
 .Bd -literal -offset indent
-struct mdrd_recvhdl mrh = { .buf = buf, .bufsz = sizeof(buf) };
-ptrdiff_t n;
+struct mdrd_backend  mdrb;
+ptrdiff_t            r;
+void                *dst;
+uint64_t             dstsz;
+
+if (mdrd_backend_init(&mdrb, 0, 1) == MDR_FAIL)
+	err(1, "mdrd_backend_init");
 
 for (;;) {
-	n = mdrd_recv(&mrh, 1000);
-	if (n == 0) {                   /* parent closed */
-		mdrd_purge_all_sessions(&mrh, NULL, NULL);
-		exit(0);
-	}
-	if (n == MDR_FAIL) {
+	if ((r = mdrd_recv(&mdrb, 1000)) == MDR_FAIL) {
 		if (errno == ETIMEDOUT)
 			continue;       /* idle; do periodic work here */
 		err(1, "mdrd_recv");
 	}
-	/* echo the client's payload back */
-	mdrd_beout(mrh.session, MDRD_BEOUT_FNONE, &reply);
+	if (r == 0)                     /* mdrd closed the pipe */
+		break;
+
+	if (mdrd_beout_begin(mdrb.session, MDRD_BEOUT_FNONE,
+	    &dst, &dstsz) == MDR_FAIL)
+		err(1, "mdrd_beout_begin");
+	if (umdr_size(mdrb.msg) > dstsz) {
+		mdrd_beout_error(mdrb.session, MDRD_BEOUT_FCLOSE,
+		    MDR_ERR_SZEX, "message too large");
+		continue;
+	}
+	memcpy(dst, umdr_buf(mdrb.msg), umdr_size(mdrb.msg));
+	if (mdrd_beout_finish(mdrb.session) == MDR_FAIL)
+		err(1, "mdrd_beout_finish");
 }
+
+mdrd_backend_free(&mdrb, NULL, NULL);
 .Ed
+.Sh ERRORS
+.Fn mdrd_backend_init
+fails with:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+A size in the environment is empty, negative or not a decimal number.
+.It Bq Er ENOMSG
+The mdrd or error message specs are not loaded.
+.It Bq Er ERANGE
+A size in the environment does not fit in 64 bits, the buffer sizes
+derived from them overflow, or
+.Ev MDRD_MAX_BACKEND_MSG_SIZE
+is below
+.Dv MDRD_MAX_BACKEND_MSG_SIZE_LBOUND .
+.El
+.Pp
+It may also fail with any
+.Va errno
+set by
+.Xr malloc 3 .
+.Pp
+.Fn mdrd_recv
+fails with:
+.Bl -tag -width Er
+.It Bq Er ETIMEDOUT
+.Fa timeout_ms
+elapsed without a complete message.
+.It Bq Er EAGAIN
+.Fa timeout_ms
+is 0 and no complete message is available, or the previous reply could
+not be fully written to a non-blocking
+.Fa out_fd .
+.It Bq Er EINVAL
+.Fa mdrb
+is
+.Dv NULL .
+.El
+.Pp
+It may also fail with any
+.Va errno
+set by
+.Xr poll 2 ,
+.Xr read 2
+or
+.Xr write 2 .
+.Pp
+.Fn mdrd_beout_begin ,
+.Fn mdrd_beout_ok ,
+.Fn mdrd_beout_error
+and
+.Fn mdrd_beout_close
+fail with:
+.Bl -tag -width Er
+.It Bq Er EBUSY
+A finished reply has not been sent yet, or one is partially sent.
+.It Bq Er EINVAL
+.Fa sess
+or a required argument is
+.Dv NULL .
+.It Bq Er ENOMSG
+.Pq Fn mdrd_beout_close
+The mdrd empty-reply spec is not loaded.
+.El
+.Pp
+.Fn mdrd_beout_finish
+fails with:
+.Bl -tag -width Er
+.It Bq Er ENOENT
+No reply was started.
+.It Bq Er EBUSY
+The reply is already finished.
+.El
+.Pp
+.Fn mdrd_beout_finish
+also fails if the buffer does not hold one complete message.
+.Pp
+.Fn mdrd_beout_abort
+and
+.Fn mdrd_backend_abort
+fail with
+.Bq Er EBUSY
+if the reply is partially sent and can no longer be discarded.
+.Pp
+.Fn mdrd_backend_flush
+fails with
+.Bq Er EBUSY
+if a reply is started but not finished, with
+.Bq Er EAGAIN
+if the reply could only be partially written, or with any
+.Va errno
+set by
+.Xr write 2 .
 .Sh SEE ALSO
 .Xr mdr 3 ,
+.Xr mdrd.conf 5 ,
 .Xr mdrd 8
 .Sh HISTORY
 The
 .Nm mdrd
-back-end interface first appeared in
+backend interface first appeared in
 .Sy mdr
 0.8.0 .
+In
+.Sy mdr
+1.0.0,
+.Vt struct mdrd_backend
+replaced
+.Vt struct mdrd_recvhdl ,
+the begin and finish functions replaced
+.Fn mdrd_beout ,
+and
+.Fn mdrd_purge_sessions_cb
+was removed.
 .Sh AUTHORS
 .An Pascal Lalonde Aq Mt plalonde@overnet.ca

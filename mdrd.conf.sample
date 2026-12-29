@@ -39,10 +39,10 @@ require_client_cert = false
 #   ~10-20 KiB       OpenSSL session state
 #   up to ~32 KiB    TLS record BIOs (read + write)
 #   up to ~16 KiB    retry_buf when the TCP send buffer is full
-#   max_payload_size client message reassembly buffer
+#   max_client_msg_size  client message reassembly buffer
 #   ~2x max_cert_size  peer certificate (encoded + parsed)
 #
-# Rule of thumb: ~60 KiB + max_payload_size + 2 * max_cert_size per
+# Rule of thumb: ~60 KiB + max_client_msg_size + 2 * max_cert_size per
 # active connection. With the defaults below and max_clients = 10000,
 # expect each prefork to hold on the order of 850 MiB resident at peak,
 # before counting per-socket kernel buffers (see rcvbuf / sndbuf).
@@ -60,12 +60,22 @@ max_conn_per_ip = 25
 # sending backoff messages. For synchronous clients that expect one
 # reply per requests this probably doesn't need to be much above the maximum
 # message size, but it should be at least that much.
-max_queued_bytes = 131072
+max_recv_queue_size = 131072
+max_send_queue_size = 131072
 
 # When receiving an incomplete TLS record, the SO_RCVLOWAT socket option
 # will be used on the socket to ensure all remaining bytes are buffered
-# before waking on read on that socket.
+# before waking on read on that socket. Defaults to true, except on OpenBSD
+# where a kernel bug can stall connections with the default 16 KiB receive
+# buffer; to enable it there, also set rcvbuf, which mdrd then raises to at
+# least 32 KiB.
 use_rcv_lowat = true
+
+# Set TCP_NODELAY on client sockets so the tail of a reply spanning several
+# TCP segments goes out right away, instead of waiting up to the client's
+# delayed-ACK timeout (commonly 40ms). Replies are written as whole TLS
+# records, so Nagle's algorithm saves little here. Defaults to true.
+socket_nodelay = true
 
 # OpenBSD only; sets the SO_DEBUG option on the listening socket, which
 # is inherited on accept()
@@ -85,28 +95,50 @@ socket_timeout_max = 300
 # OpenBSD is 16KiB so going above this will require a blocking write.
 # Keep in mind that mdrd will also pass the client's cert along with the
 # message so the backend can receive message over this size.
-max_payload_size = 16384
+max_client_msg_size = 16384
+max_backend_msg_size = 16384
 
 # Put an upper bound to avoid clients sending absurd certs. Only the
 # peer's leaf cert is forwarded to the backend, not the chain, so this
-# only needs to fit a single cert.
+# only needs to fit a single cert. The limit applies to the DER encoding,
+# which is the form mdrd passes along.
 #
-# Approximate leaf cert sizes:
-#   RSA-2048                            ~1.2 KiB
-#   ECDSA-P256 / P384                   ~0.7 - 0.8 KiB
-#   ML-DSA-44  (NIST level 2)           ~2.5 - 3 KiB
-#   ML-DSA-65  (level 3)                ~4 - 5 KiB
-#   ML-DSA-87  (level 5)                ~7 - 8 KiB
-#   hybrid ECDSA-P384 + ML-DSA-65       ~6 KiB
+# Approximate leaf cert sizes, DER, measured on a self-signed cert with a
+# short subject; a CA-issued leaf carrying an issuer DN and the usual
+# extensions runs a few hundred bytes larger:
+#   ECDSA-P256                          ~470 B
+#   ECDSA-P384                          ~530 B
+#   RSA-3072                            ~1.1 KiB
+#   RSA-4096                            ~1.4 KiB
+#   ML-DSA-44  (NIST level 2)           ~4 KiB
+#   ML-DSA-65  (level 3)                ~5.5 KiB
+#   ML-DSA-87  (level 5)                ~7.4 KiB
 #
-# 4 KiB is comfortable for classical certs but will reject most ML-DSA
-# leaves; bump to 8192 or 16384 for post-quantum deployments.
+# RSA-2048 is missing from that list on purpose. mdrd sets OpenSSL security
+# level 3, which prohibits RSA, DSA and DH keys under 3072 bits and ECC keys
+# under 256 bits: such a cert is rejected during verification, and mdrd
+# refuses to start outright if cert_file itself uses one, with "ee key too
+# small". Use EC, or RSA of at least 3072 bits.
+#
+# 4 KiB leaves room to spare for any classical cert, but sits right at the
+# edge for ML-DSA-44 and is too small for the larger parameter sets; use
+# 8192 or 16384 for post-quantum deployments.
 max_cert_size = 4096
 
 allowed_mdr_domains = [ 0x00000000 ]
 
+# Where to read the message spec registry from, replacing /etc/mdr.spec and
+# /etc/mdr.spec.d. Meant for running out of a build tree; leave it unset in
+# production. Note that the back-end is still only unveiled the default
+# paths, so add these to backend_unveils too if it needs them.
+spec_paths = [
+	"/srv/prog/mdr/mdr.spec"
+]
+
 backend_argv = [
 	"/srv/prog/mdr/mdrd_backend_echo"
+	"-r"
+	"/srv/prog/mdr/mdr.spec"
 	"/srv/prog/mdr/ca/root.pem"
 	"/srv/prog/mdr/ca/root.crl"
 ]

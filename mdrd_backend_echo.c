@@ -5,6 +5,7 @@
  */
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/param.h>
 #include <openssl/err.h>
 #include <openssl/x509.h>
 #include <stdio.h>
@@ -28,13 +29,14 @@
  * If the client did not have a cert, it will return a CERTFAIL error.
  */
 
-X509_STORE_CTX      *ctx;
-X509_STORE          *store;
+X509_STORE_CTX *ctx;
+X509_STORE     *store;
 
 static void
 usage()
 {
-	fprintf(stderr, "Usage: mdrd_backend_echo <CA file> <CRL file>\n");
+	fprintf(stderr, "Usage: mdrd_backend_echo [-r <registry>] "
+	    "<CA file> <CRL file>\n");
 	exit(1);
 }
 
@@ -45,36 +47,30 @@ process_messages()
 	char                 hbuf[NI_MAXHOST], sbuf[NI_MAXSERV];
 	X509_NAME           *name;
 	char                 subject[LINE_MAX];
-	struct mdrd_recvhdl  mrh;
-	char                 buf[mdr_spec_base_sz(mdr_msg_mdrd_bein,
-	    4096     /* Max payload size */
-	    + 4096   /* Max cert size */
-	    + sizeof(struct sockaddr_in6))];
+	struct mdrd_backend  mdrb;
+	void                *msgdst;
+	uint64_t             dstsz;
 
 	/*
-	 * mdrd_recv() will populate mrh->msg and mrh->session. It uses
-	 * the supplied buffer to store the data read from STDIN. The buffer
-	 * will be reused on the next call of mdrd_recv(), which means
-	 * mrh->msg will no longer be valid. It should be copied if we wish
-	 * to access it later, or if mrh goes out of scope.
+	 * mdrd_recv() will populate mdrb.msg and mdrb.session. It uses
+	 * its own buffer to store the data read from the incoming pipe. The
+	 * buffer is reused on every call meaning mdrb.msg is invalidated on
+	 * each mdrd_recv() invocation and should be copied if we wish to
+	 * access it later, or if mdrb goes out of scope.
 	 *
-	 * mrh->session will also be reset to another session on the next
+	 * mdrb.session will also be reset to another session on the next
 	 * call to mdrd_recv().
 	 *
-	 * The supplied buffer should be large enough to hold the maximum
-	 * payload size we're willing to accept, plus the maximum X509 cert
-	 * size we allow, plus the BEIN headers. See above for a helper to
-	 * allocate.
-	 *
-	 * mdrd_recv() will block on STDIN until either:
+	 * The fd passed to mdrd_backed_init() can be blocking or non-blocking.
+	 * If blocking, mdrd_recv() will block until either:
 	 * 
 	 *   - the timeout (ms) is reached, in which case MDR_FAIL will be
 	 *     returned and errno will be set to ETIMEDOUT
-	 *   - STDIN is closed, which will cause mdrd_recv() to return 0
+	 *   - the fd is closed, which will cause mdrd_recv() to return 0
 	 *   - a complete message is available; the return value will be
 	 *     the message size.
 	 *
-	 * mrh->session contains a few useful fields, such as:
+	 * mdrb.session contains a few useful fields, such as:
 	 *   - id: the unique ID (unique per mdrd instance) of the client
 	 *         session; In theory, it could wrap around as this is a
 	 *         uint64_t.
@@ -86,11 +82,13 @@ process_messages()
 	 *   - peer: a sockaddr_in6 (or sockaddr_in) with the client's address
 	 *   - peer_len: the length of the peer structure
 	 */
-	bzero(&mrh, sizeof(mrh));
-	mrh.buf = buf;
-	mrh.bufsz = sizeof(buf);
+	if (mdrd_backend_init(&mdrb, 0, 1) == -1) {
+		xlog_strerror(LOG_ERR, errno, "mdrd_backend_init");
+		exit(1);
+	}
+
 	for (;;) {
-		if ((r = mdrd_recv(&mrh, 5000)) == MDR_FAIL) {
+		if ((r = mdrd_recv(&mdrb, 5000)) == MDR_FAIL) {
 			if (errno == ETIMEDOUT) {
 				xlog(LOG_NOTICE, NULL, "no message received, "
 				    "performing routine tasks...");
@@ -98,7 +96,8 @@ process_messages()
 			}
 
 			/* Any other error */
-			err(1, "mdrd_recv");
+			xlog_strerror(LOG_ERR, errno, "mdrd_recv");
+			exit(1);
 		}
 
 		if (r == 0) {
@@ -106,30 +105,30 @@ process_messages()
 			break;
 		}
 
-		if ((r = getnameinfo((struct sockaddr *)&mrh.session->peer,
-		    mrh.session->peer_len, hbuf, sizeof(hbuf), sbuf,
+		if ((r = getnameinfo((struct sockaddr *)&mdrb.session->peer,
+		    mdrb.session->peer_len, hbuf, sizeof(hbuf), sbuf,
 		    sizeof(sbuf), NI_NUMERICHOST | NI_NUMERICSERV)) != 0)
 			xlog(LOG_ERR, NULL, "getnameinfo: %s", gai_strerror(r));
 
 		xlog(LOG_NOTICE, NULL, "received message for id %" PRIu64
 		    ", size=%" PRIu64 ", from %s:%s",
-		    mrh.session->id, umdr_size(mrh.msg), hbuf, sbuf);
+		    mdrb.session->id, umdr_size(mdrb.msg), hbuf, sbuf);
 
-		if (mrh.session->is_new) {
+		if (mdrb.session->is_new) {
 			xlog(LOG_NOTICE, NULL, "new session for id %" PRIu64,
-			    mrh.session->id);
-			if (mrh.session->cert == NULL) {
-				if (mdrd_beout_error(mrh.session,
+			    mdrb.session->id);
+			if (mdrb.session->cert == NULL) {
+				if (mdrd_beout_error(mdrb.session,
 				    MDRD_BEOUT_FCLOSE, MDR_ERR_CERTFAIL,
 				    "no certificate") == MDR_FAIL) {
 					xlog_strerror(LOG_ERR, errno,
-					    "mdr_beout_error");
+					    "mdrd_beout_error");
 					exit(1);
 				}
 				continue;
 			}
 
-			name = X509_get_subject_name(mrh.session->cert);
+			name = X509_get_subject_name(mdrb.session->cert);
 			if (X509_NAME_oneline(name, subject,
 			    sizeof(subject)) != NULL) {
 				xlog(LOG_NOTICE, NULL,
@@ -138,7 +137,7 @@ process_messages()
 
 			/* Verify the cert */
 			if (!X509_STORE_CTX_init(ctx, store,
-			    mrh.session->cert, NULL)) {
+			    mdrb.session->cert, NULL)) {
 				xlog(LOG_ERR, NULL, "X509_STORE_CTX_init: %s",
 				    ERR_error_string(ERR_get_error(), NULL));
 				exit(1);
@@ -147,27 +146,47 @@ process_messages()
 			if ((r = X509_verify_cert(ctx)) <= 0) {
 				xlog(LOG_ERR, NULL, "X509_verify_cert: %s",
 				    ERR_error_string(ERR_get_error(), NULL));
-				if (mdrd_beout_error(mrh.session,
+				if (mdrd_beout_error(mdrb.session,
 				    MDRD_BEOUT_FCLOSE, MDR_ERR_CERTFAIL,
-				    "verify failed") == MDR_FAIL) {
+				    "verify failed") == MDR_FAIL)
 					xlog_strerror(LOG_ERR, errno,
 					    "mdr_beout_error");
-					exit(1);
-				}
-				exit(1);
+				X509_STORE_CTX_cleanup(ctx);
+				continue;
 			}
 			X509_STORE_CTX_cleanup(ctx);
 		}
 
-		if (mdrd_beout(mrh.session, MDRD_BEOUT_FNONE,
-		    (const struct pmdr *)mrh.msg) == MDR_FAIL) {
-			xlog_strerror(LOG_ERR, errno, "mdrd_beout");
+		if (mdrd_beout_begin(mdrb.session, MDRD_BEOUT_FNONE,
+		    &msgdst, &dstsz) == MDR_FAIL) {
+			xlog_strerror(LOG_ERR, errno, "mdrd_beout_begin");
+			continue;
+		}
+		if (umdr_size(mdrb.msg) > dstsz) {
+			if (mdrd_beout_error(mdrb.session,
+			    MDRD_BEOUT_FCLOSE, MDR_ERR_SZEX,
+			    "reply cannot fit in buffer") == MDR_FAIL) {
+				xlog_strerror(LOG_ERR, errno,
+				    "mdr_beout_error");
+				exit(1);
+			}
+			continue;
+		}
+		memcpy(msgdst, umdr_buf(mdrb.msg), umdr_size(mdrb.msg));
+		if (mdrd_beout_finish(mdrb.session) == MDR_FAIL) {
+			xlog_strerror(LOG_ERR, errno, "mdrd_beout_finish");
 			exit(1);
 		}
 	}
 
-	r = mdrd_purge_all_sessions(&mrh, NULL, NULL);
+	r = mdrd_backend_free(&mdrb, NULL, NULL);
 	xlog(LOG_NOTICE, NULL, "ending recv loop, purging %d sessions", r);
+}
+
+static void
+errfn(const char *s)
+{
+	xlog(LOG_ERR, NULL, "failed to load the mdr spec registry: %s", s);
 }
 
 int
@@ -175,8 +194,25 @@ main(int argc, char **argv)
 {
 	struct sigaction  act;
 	X509_LOOKUP      *lookup;
+	int               c, nspecs = 0;
+	char            **specs;
 
-	if (argc < 3)
+	if ((specs = calloc(argc + 1, sizeof(char *))) == NULL)
+		err(1, "calloc");
+
+	while ((c = getopt(argc, argv, "r:")) != -1) {
+		switch (c) {
+		case 'r':
+			specs[nspecs++] = optarg;
+			break;
+		default:
+			usage();
+		}
+	}
+	argc -= optind;
+	argv += optind;
+
+	if (argc < 2)
 		usage();
 
 	/*
@@ -192,8 +228,9 @@ main(int argc, char **argv)
 
 	xlog_init2("mdrd_backend_echo", LOG_USER, NULL, NULL, 1);
 
-	if (mdr_register_builtin_specs() == MDR_FAIL)
-                err(1, "mdr_register_builtin_specs");
+	if (mdr_load_specs((nspecs > 0) ? specs : NULL, errfn) == MDR_FAIL)
+		exit(1);
+	free(specs);
 
 	if ((ctx = X509_STORE_CTX_new()) == NULL) {
 		xlog(LOG_ERR, NULL, "X509_STORE_CTX_init: %s",
@@ -214,14 +251,14 @@ main(int argc, char **argv)
 		exit(1);
 	}
 
-	if (!X509_load_cert_file(lookup, argv[1],
+	if (!X509_load_cert_file(lookup, argv[0],
 	    X509_FILETYPE_PEM)) {
 		xlog(LOG_ERR, NULL, "X509_load_cert_file: %s",
 		    ERR_error_string(ERR_get_error(), NULL));
 		exit(1);
 	}
 
-	if (!X509_load_crl_file(lookup, argv[2], X509_FILETYPE_PEM)) {
+	if (!X509_load_crl_file(lookup, argv[1], X509_FILETYPE_PEM)) {
 		xlog(LOG_ERR, NULL, "X509_load_crl_file: %s",
 		    ERR_error_string(ERR_get_error(), NULL));
 		exit(1);
@@ -230,6 +267,6 @@ main(int argc, char **argv)
 	process_messages();
 	X509_STORE_CTX_free(ctx);
 	X509_STORE_free(store);
-	mdr_registry_clear();
+	mdr_clear_specs();
 	return 0;
 }

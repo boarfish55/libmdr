@@ -8,15 +8,18 @@
 .Os
 .Sh NAME
 .Nm tlsev_set_socket_timeouts ,
+.Nm tlsev_set_socket_nodelay ,
 .Nm tlsev_set_max_conns_per_ip ,
 .Nm tlsev_auto_rcv_lowat ,
 .Nm tlsev_set_outbuf_drained_cb ,
-.Nm tlsev_add_fd_cb
+.Nm tlsev_fd_set
 .Nd tune a tlsev listener and extend its event loop
 .Sh SYNOPSIS
 .In mdr/tlsev.h
 .Ft int
 .Fn tlsev_set_socket_timeouts "struct tlsev_listener *l" "int min" "int max"
+.Ft int
+.Fn tlsev_set_socket_nodelay "struct tlsev_listener *l" "int enable"
 .Ft int
 .Fn tlsev_set_max_conns_per_ip "struct tlsev_listener *l" "uint16_t n"
 .Ft int
@@ -27,21 +30,20 @@
 .Fa "void (*cb)(struct tlsev *, void *)"
 .Fc
 .Ft int
-.Fn tlsev_add_fd_cb "struct tlsev_listener *l" "struct tlsev_fd_cb *fd_cb"
+.Fn tlsev_fd_set "struct tlsev_listener *l" "struct tlsev_fd *tfd"
 .Sh DESCRIPTION
 These functions configure runtime behavior of a listener after it has
 been initialized by
-.Xr tlsev_init 3
-and before
+.Xr tlsev_init 3 .
+They may be called before
 .Xr tlsev_run 3
-is entered.
-With the exception of
-.Fn tlsev_add_fd_cb ,
-they may also be called from within the
+is entered, or from within the
 .Fa tasks
 hook of
 .Xr tlsev_run 3
-to adjust behavior at runtime.
+and other event-loop callbacks to adjust behavior at runtime.
+Settings that apply to client sockets take effect for connections
+accepted after the call.
 .Pp
 .Fn tlsev_set_socket_timeouts
 sets the inactivity window after which an idle TLS connection is closed.
@@ -67,6 +69,29 @@ Both values must be non-negative and
 must be less than or equal to
 .Fa max .
 .El
+.Pp
+.Fn tlsev_set_socket_nodelay
+controls whether the
+.Dv TCP_NODELAY
+socket option is set on accepted client sockets.
+When
+.Fa enable
+is non-zero, Nagle's algorithm is disabled, so the tail of a reply
+spanning several TCP segments is sent immediately instead of waiting
+for the peer's
+.Pq possibly delayed
+acknowledgment of the previous segment.
+This avoids stalls of up to the peer's delayed-ACK timeout, commonly
+40ms, on request/response traffic.
+Since the listener already writes whole TLS records at once, leaving
+Nagle's algorithm enabled saves little beyond some packets when many
+small replies are sent to one client in quick succession.
+When
+.Fa enable
+is zero, the option is not touched and the kernel default applies.
+The default, established by
+.Xr tlsev_init 3 ,
+is enabled.
 .Pp
 .Fn tlsev_set_max_conns_per_ip
 caps the number of concurrent connections from a single peer address to
@@ -95,11 +120,14 @@ When
 is non-zero, the listener observes how many bytes
 .Xr SSL_read 3
 indicated it still needs to complete a record and sets the socket's low
-watermark accordingly, so the event loop is not woken on every fragment
-of a partially-arrived TLS record.
+watermark accordingly, capped at 16384 bytes, so the event loop is not
+woken on every fragment of a partially-arrived TLS record.
 The default, established by
 .Xr tlsev_init 3 ,
-is enabled.
+is enabled, except on
+.Ox
+where it is disabled because of the kernel issue described in
+.Sx CAVEATS .
 .Pp
 .Fn tlsev_set_outbuf_drained_cb
 registers a callback invoked from the event loop whenever a client's
@@ -126,41 +154,112 @@ This is typically used to signal an upstream producer that a
 slow client it was told to back off from has caught up; see
 .Xr tlsev_reply 3
 for the related flow-control functions.
+.Ss Monitoring additional file descriptors
+.Fn tlsev_fd_set
+registers, updates or removes a file descriptor in the listener's
+event loop, so that a non-TLS control socket or a pipe to a worker
+process can be served by the same loop as the clients.
+.Fa tfd
+points to a caller-owned
+.Vt struct tlsev_fd :
+.Bd -literal -offset indent
+struct tlsev_fd {
+	int      fd;
+	uint8_t  evfilter;
+	uint8_t  saved_evfilter;
+	int      (*cb)(struct tlsev_fd *, uint8_t, void *);
+	void    *args;
+};
+.Ed
 .Pp
-.Fn tlsev_add_fd_cb
-registers an additional file descriptor with the listener's event loop.
-.Fa fd_cb
-points to a caller-owned structure describing the file descriptor and a
-read-event callback; the listener copies the contents and may be called
-back any time the descriptor is readable.
-The callback should return a positive value to remain registered, or
-.Dv 0
-or negative to be removed from the listener at the end of the current
-event-loop iteration.
-This is typically used to integrate a non-TLS control socket or a pipe
-from a worker process with the same event loop that serves clients.
-.Pp
-The
-.Vt struct tlsev_fd_cb
-fields are:
-.Bl -tag -width "fd"
+The fields are:
+.Bl -tag -width "saved_evfilter"
 .It Fa fd
-The file descriptor to monitor for readability.
+The file descriptor to monitor.
 The listener does not change its blocking mode or take ownership;
 the caller remains responsible for closing it.
+.It Fa evfilter
+The events the caller wants to be notified of: a bitwise OR of
+.Dv TLSEV_READ
+and
+.Dv TLSEV_WRITE ,
+or
+.Dv TLSEV_NONE
+to stop monitoring
+.Fa fd .
+.It Fa saved_evfilter
+The events currently registered with the kernel, maintained by
+.Fn tlsev_fd_set .
+It must be
+.Dv TLSEV_NONE
+when the structure is first passed in, typically by zeroing the whole
+structure, and must not be modified by the caller afterward.
 .It Fa cb
-The callback function invoked when
+The callback invoked from the event loop when
 .Fa fd
-becomes readable, with
-.Fa fd
-as its only argument.
+is ready.
+Its second argument is a bitwise OR of
+.Dv TLSEV_READ
+and
+.Dv TLSEV_WRITE
+describing which of the registered events fired.
+On
+.Xr kevent 2
+platforms each callback carries a single event type; on Linux both may
+be set at once.
+When the kernel reports an error or hangup condition, all registered
+events are set, so the callback discovers the condition through its own
+I/O calls.
+.It Fa args
+An opaque pointer passed as the third argument to
+.Fa cb .
 .El
+.Pp
+To change what is monitored, the caller updates
+.Fa evfilter
+and calls
+.Fn tlsev_fd_set
+again.
+The kernel is only consulted when
+.Fa evfilter
+differs from
+.Fa saved_evfilter ,
+so repeated calls without a change are cheap.
+Write readiness is level-triggered:
+.Dv TLSEV_WRITE
+should only be set while the caller has output pending, and cleared
+once it has been written out, or
+.Fa cb
+is invoked on every loop iteration.
+.Pp
+The listener keeps a pointer to
+.Fa tfd ,
+not a copy, so the structure must remain valid for as long as any event
+is registered.
+Before closing
+.Fa fd
+or releasing the structure, set
+.Fa evfilter
+to
+.Dv TLSEV_NONE
+and call
+.Fn tlsev_fd_set .
+.Pp
+.Fa cb
+returns a positive value to keep processing events.
+A return of zero or less, meaning an error was handled internally or
+the peer went away, causes the listener to set
+.Fa evfilter
+to
+.Dv TLSEV_NONE
+and deregister the descriptor.
 .Sh RETURN VALUES
-All five functions return 0 on success and \-1 on failure with
+All six functions return 0 on success and \-1 on failure with
 .Va errno
 set to indicate the error.
 .Sh ERRORS
 .Fn tlsev_set_socket_timeouts ,
+.Fn tlsev_set_socket_nodelay ,
 .Fn tlsev_set_max_conns_per_ip ,
 .Fn tlsev_auto_rcv_lowat ,
 and
@@ -183,38 +282,64 @@ is zero
 .Pc .
 .El
 .Pp
-.Fn tlsev_add_fd_cb
+.Fn tlsev_fd_set
 fails with:
 .Bl -tag -width Er
 .It Bq Er EINVAL
 .Fa l
 or
-.Fa fd_cb
+.Fa tfd
 is
 .Dv NULL .
-.It Bq Er EOVERFLOW
-The maximum number of monitored descriptors would exceed
-.Dv INT_MAX .
-.It Bq Er ENOMEM
-Memory allocation failed while growing the callback array.
 .El
 .Pp
-.Fn tlsev_add_fd_cb
+.Fn tlsev_fd_set
 may also fail with any
 .Va errno
 returned by
 .Xr kevent 2
 or
 .Xr epoll_ctl 2 .
+On failure,
+.Fa evfilter
+is reset to
+.Fa saved_evfilter ,
+so the structure keeps describing what is actually registered.
 .Sh SEE ALSO
+.Xr epoll_ctl 2 ,
+.Xr kevent 2 ,
+.Xr setsockopt 2 ,
 .Xr tlsev_init 3 ,
 .Xr tlsev_reply 3 ,
-.Xr setsockopt 2
+.Xr tcp 4
 .Sh HISTORY
 The
 .Nm tlsev
 library first appeared in
 .Sy mdr
 0.8.0 .
+.Fn tlsev_fd_set
+replaced
+.Fn tlsev_add_fd_cb ,
+and
+.Fn tlsev_set_socket_nodelay
+was added, in
+.Sy mdr
+1.0.0 .
 .Sh AUTHORS
 .An Pascal Lalonde Aq Mt plalonde@overnet.ca
+.Sh CAVEATS
+On
+.Ox ,
+a socket whose
+.Dv SO_RCVLOWAT
+is close to its receive buffer size can stall permanently: window
+scaling rounds the last few free bytes of the buffer down to a zero
+window, so the low watermark is never reached.
+The default TCP receive buffer there is 16384 bytes, the same as the
+largest watermark
+.Fn tlsev_auto_rcv_lowat
+sets.
+Only enable it on
+.Ox
+if client sockets have a receive buffer of at least 32768 bytes.

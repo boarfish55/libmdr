@@ -17,12 +17,15 @@ mkdir -p testdata
 basedir=`realpath testdata`
 server_basedir="$basedir/server"
 client_basedir="$basedir/client"
-cnf=`realpath openssl.cnf`
 if [ -z "$MDRD" ]; then
 	MDRD=$(realpath mdrd)
 fi
 
 MDRFSERVE=$(realpath mdrfserve)
+
+# Run against the registry in the build tree rather than whatever happens
+# to be installed in /etc.
+MDR_SPEC=$(realpath mdr.spec)
 
 uid=`whoami`
 
@@ -92,18 +95,23 @@ counters_sock = "$server_basedir/counters.sock"
 
 max_clients = 10000
 max_conn_per_ip = 25
-max_queued_bytes = 131072
+max_recv_queue_size = 131072
+max_send_queue_size = 131072
+max_client_msg_size = 16384
+max_backend_msg_size = 16384
 use_rcv_lowat = true
 so_debug = false
 rcvbuf = 0
 sndbuf = 0
 socket_timeout_min = 3
 socket_timeout_max = 300
-max_payload_size = 16384
+socket_nodelay = true
 max_cert_size = 4096
 dbg_delay_to_backend_seconds = $DBG_DELAY
 
 allowed_mdr_domains = [ 0x00000002 ]
+
+spec_paths = [ "$MDR_SPEC" ]
 
 EOF
 
@@ -118,6 +126,8 @@ backend_argv = [
 	"--show-leak-kinds=definite,possible,indirect"
 	"-s"
 	"$(realpath mdrd_backend_fileserve)"
+	"-r"
+	"$MDR_SPEC"
 	"$basedir/ca/root.pem"
 	"$basedir/ca/root.crl"
 ]
@@ -126,6 +136,8 @@ else
 	cat << EOF >> $server_basedir/mdrd.conf
 backend_argv = [
 	"$(realpath mdrd_backend_fileserve)"
+	"-r"
+	"$MDR_SPEC"
 	"$basedir/ca/root.pem"
 	"$basedir/ca/root.crl"
 ]
@@ -138,13 +150,15 @@ backend_gid = $uid
 backend_promises = "stdio rpath wpath cpath flock error"
 backend_unveils = [
 	"x=$(realpath mdrd_backend_fileserve)"
+	"r=$basedir/ca/root.pem"
+	"r=$basedir/ca/root.crl"
 	"rwc=$server_basedir"
 ]
 EOF
 
 ulimit -c unlimited
 cd $server_basedir
-dd if=/dev/zero of=zeroes bs=1k count=100000
+dd if=/dev/urandom of=data bs=1k count=100000
 $MDRD -c $server_basedir/mdrd.conf
 for i in 1 2 3 4 5; do
 	nc -vz localhost 9792 >/dev/null 2>&1 && break
@@ -153,10 +167,43 @@ done
 echo "* mdrd running with pid `cat $server_basedir/mdrd.pid`"
 
 cd $client_basedir
-$MDRFSERVE -D 50 -k key.pem -c cert.pem -C ../ca/root.pem \
-	localhost:zeroes zeroes
+echo "* running GET on mdrfserve"
+$MDRFSERVE -D 50 -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+	localhost:data data
+diff data $server_basedir/data
 
-dd if=/dev/zero of=zeroes2 bs=1k count=10000
-$MDRFSERVE -k key.pem -c cert.pem -C ../ca/root.pem \
-	zeroes2 localhost:zeroes2
+dd if=/dev/urandom of=data2 bs=1k count=10000
+echo "* running PUT on mdrfserve"
+$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+	data2 localhost:data2
+diff data2 $server_basedir/data2
 
+
+echo "* running concurrent GET on mdrfserve"
+for i in 1 2 3 4; do
+	$MDRFSERVE -D 50 -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+		localhost:data "data-${i}" &
+done
+wait
+for i in 1 2 3 4; do
+	diff "data-${i}" $server_basedir/data
+done
+
+# Sizes around framing edges: empty file, the 1-byte vs 8-byte length
+# prefix (127/128), the 12288-byte GET chunk, the 16356-byte maximum PUT
+# chunk (16384 minus a 20-byte header and 8-byte prefix) and multi-chunk
+# sizes that don't divide evenly.
+echo "* running PUT/GET round trips of varying sizes on mdrfserve"
+for sz in 0 1 127 128 12288 12289 16356 16357 16384 100001 3000007; do
+	if [ "$sz" -eq 0 ]; then
+		: > "sz-${sz}"
+	else
+		openssl rand "$sz" > "sz-${sz}"
+	fi
+	$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+		"sz-${sz}" "localhost:sz-${sz}"
+	cmp "sz-${sz}" "$server_basedir/sz-${sz}"
+	$MDRFSERVE -r $MDR_SPEC -k key.pem -c cert.pem -C ../ca/root.pem \
+		"localhost:sz-${sz}" "sz-${sz}.back"
+	cmp "sz-${sz}" "sz-${sz}.back"
+done
