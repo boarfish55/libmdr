@@ -173,8 +173,6 @@ int       mdrd_backend_abort(struct mdrd_backend *);
 ptrdiff_t mdrd_recv(struct mdrd_backend *, int);
 void      mdrd_besession_set_data(struct mdrd_besession *, void *,
               void(*)(void *));
-int       mdrd_purge_all_sessions(struct mdrd_backend *,
-              void(*)(struct mdrd_besession *, void *), void *);
 
 int mdrd_unpack_beclose(struct umdr *, uint64_t *);
 int mdrd_unpack_bein(struct umdr *, uint64_t *, int *, struct sockaddr *,

@@ -740,6 +740,134 @@ test_pack_rseq_types()
 	return success();
 }
 
+/*
+ * An RSEQ's element count must be a whole multiple of its template width,
+ * and on unpack can't exceed the sequence's byte size (every element takes
+ * at least one byte). Pack rejects the former with EINVAL; unpack rejects
+ * both with EBADMSG.
+ */
+static struct test_status *
+test_rseq_bad_counts()
+{
+	struct pmdr_vec  seq[2 * 2], pv[2];
+	struct umdr_vec  uv[2];
+	struct pmdr      pm;
+	struct umdr      um;
+	char             buf[256], tbuf[256];
+	size_t           sz;
+	int              i;
+	/* Offset of the first RSEQ's 1-byte count, right after the header */
+	const size_t     count_off = 20;
+	const struct {
+		uint8_t     count;
+		const char *what;
+	} bad[] = {
+		{ 3, "count not a multiple of the template width" },
+		{ 26, "count larger than the sequence's byte size" }
+	};
+
+	for (i = 0; i < 2; i++) {
+		seq[MDR_RSEQ_IDX(2, i, 0)].type = MDR_U8;
+		seq[MDR_RSEQ_IDX(2, i, 0)].v.u8 = i;
+		seq[MDR_RSEQ_IDX(2, i, 1)].type = MDR_S;
+		seq[MDR_RSEQ_IDX(2, i, 1)].v.s = "blah";
+	}
+	pv[0].type = MDR_RSEQ;
+	pv[0].v.rseq.items = seq;
+	pv[1].type = MDR_RSEQ;
+	pv[1].v.rseq.items = seq;
+	pv[1].v.rseq.length = 0;
+
+	/* 3 elements in a 2-wide template: half a row. */
+	pv[0].v.rseq.length = 3;
+	if (pmdr_init(&pm, buf, sizeof(buf), MDR_FNONE) == MDR_FAIL)
+		return ERR(errno, "pmdr_init");
+	errno = 0;
+	if (pmdr_pack(&pm, msg_test_6, pv, PMDRVECLEN(pv)) != MDR_FAIL)
+		return ERR(0, "pmdr_pack accepted a partial row");
+	if (errno != EINVAL)
+		return ERR(errno, "pmdr_pack: partial row: expected EINVAL");
+
+	/* A valid message, then corrupt its first RSEQ's count. */
+	pv[0].v.rseq.length = PMDRVECLEN(seq);
+	if (pmdr_init(&pm, buf, sizeof(buf), MDR_FNONE) == MDR_FAIL)
+		return ERR(errno, "pmdr_init");
+	if (pmdr_pack(&pm, msg_test_6, pv, PMDRVECLEN(pv)) == MDR_FAIL)
+		return ERR(errno, "pmdr_pack");
+	sz = pmdr_size(&pm);
+	if (sz <= count_off || (uint8_t)buf[count_off] != PMDRVECLEN(seq))
+		return ERR(0, "unexpected encoding: no RSEQ count at %zu",
+		    count_off);
+
+	/* Sanity: the uncorrupted message unpacks. */
+	if (umdr_init(&um, buf, sz, MDR_FNONE) == MDR_FAIL)
+		return ERR(errno, "umdr_init");
+	if (umdr_unpack(&um, msg_test_6, uv, UMDRVECLEN(uv)) == MDR_FAIL)
+		return ERR(errno, "umdr_unpack");
+
+	for (i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		memcpy(tbuf, buf, sz);
+		tbuf[count_off] = bad[i].count;
+		if (umdr_init(&um, tbuf, sz, MDR_FNONE) == MDR_FAIL)
+			return ERR(errno, "umdr_init");
+		errno = 0;
+		if (umdr_unpack(&um, msg_test_6, uv, UMDRVECLEN(uv))
+		    != MDR_FAIL)
+			return ERR(0, "umdr_unpack accepted %s", bad[i].what);
+		if (errno != EBADMSG)
+			return ERR(errno, "umdr_unpack: %s: expected EBADMSG",
+			    bad[i].what);
+	}
+
+	return success();
+}
+
+static void
+quiet_errfn(const char *msg)
+{
+	if (verbose)
+		fprintf(stderr, "%s\n", msg);
+}
+
+/*
+ * A spec with an empty RSEQ template ("[-]") must not load; a zero-width
+ * template would otherwise divide by zero in pack and unpack.
+ */
+static struct test_status *
+test_rseq_empty_template()
+{
+	char        path[] = "/tmp/mdr_tests_XXXXXX.spec";
+	char *const specs[] = { path, NULL };
+	const char  spec[] =
+	    "domain 0x7fff0000 mdrtestempty\n"
+	    "\n"
+	    "0x7fff0000:0x0001:0x0000 mdrtestempty.rseq [-]\n";
+	int         fd, r, e;
+
+	if ((fd = mkstemps(path, strlen(".spec"))) == -1)
+		return ERR(errno, "mkstemps");
+	if (write(fd, spec, sizeof(spec) - 1) != sizeof(spec) - 1) {
+		r = errno;
+		close(fd);
+		unlink(path);
+		return ERR(r, "write");
+	}
+	close(fd);
+
+	errno = 0;
+	r = mdr_load_specs(specs, &quiet_errfn);
+	e = errno;
+	unlink(path);
+	if (r != MDR_FAIL)
+		return ERR(0, "mdr_load_specs accepted an empty RSEQ template");
+	if (e != EINVAL)
+		return ERR(e, "mdr_load_specs: expected EINVAL");
+	if (mdr_get_spec_by_label("mdrtestempty.rseq") != NULL)
+		return ERR(0, "empty RSEQ template was registered");
+
+	return success();
+}
+
 static struct test_status *
 test_mdr_spec_base_sz()
 {
@@ -963,6 +1091,16 @@ struct mdr_test {
 		"pack rseq types",
 		1,
 		&test_pack_rseq_types
+	},
+	{
+		"rseq bad counts",
+		1,
+		&test_rseq_bad_counts
+	},
+	{
+		"rseq empty template",
+		1,
+		&test_rseq_empty_template
 	},
 	{
 		"",

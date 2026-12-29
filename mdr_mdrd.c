@@ -157,34 +157,13 @@ int
 mdrd_backend_free(struct mdrd_backend *mdrb,
     void(*cb)(struct mdrd_besession *, void *), void *cbargs)
 {
-	int purged;
+	struct mdrd_besession *s;
+	int                    purged = 0;
 
 	if (mdrb == NULL) {
 		errno = EINVAL;
 		return MDR_FAIL;
 	}
-
-	purged = mdrd_purge_all_sessions(mdrb, cb, cbargs);
-	free(mdrb->in_buf);
-	free(mdrb->out_buf);
-	free(mdrb->uv);
-	free(mdrb->pv);
-	return purged;
-}
-
-/*
- * Free every session unconditionally, running cb (if given) on each before
- * session_free releases it. Unlike mdrd_purge_sessions, it also frees the
- * session referenced by mrh (if any), clearing mrh->session so the handle
- * stays safe to reuse. Pass mrh NULL if no live recvhdl references these
- * sessions. Meant to replace mdrd_purge_sessions{,_cb}, which will be retired.
- */
-int
-mdrd_purge_all_sessions(struct mdrd_backend *mdrb,
-    void(*cb)(struct mdrd_besession *, void *), void *cbargs)
-{
-	struct mdrd_besession *s;
-	int                    purged = 0;
 
 	while ((s = idxdllist_last(&mdrb->sessions)) != NULL) {
 		if (cb != NULL)
@@ -195,6 +174,15 @@ mdrd_purge_all_sessions(struct mdrd_backend *mdrb,
 		session_free(s);
 		purged++;
 	}
+
+	free(mdrb->in_buf);
+	mdrb->in_buf = NULL;
+	free(mdrb->out_buf);
+	mdrb->out_buf = NULL;
+	free(mdrb->uv);
+	mdrb->uv = NULL;
+	free(mdrb->pv);
+	mdrb->pv = NULL;
 	return purged;
 }
 

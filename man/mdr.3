@@ -585,7 +585,9 @@ Sequences may not be nested, and every
 .Sq \&[
 must be balanced by a later
 .Sq \&] ;
-loading a spec file with an unbalanced or nested sequence fails with
+loading a spec file with an unbalanced, nested or empty
+.Pq Ql \&[-\&]
+sequence fails with
 .Er EINVAL .
 The entire bracketed block counts as a
 .Em single
@@ -664,6 +666,15 @@ the sequence field appears as
 a
 .Vt struct umdr_rseq_h
 handle that, like an array handle, does not copy the elements.
+.Fn umdr_unpack
+fails with
+.Er EBADMSG
+if the sequence's element count is not a whole multiple of the template
+length, or exceeds the sequence's size in bytes, since every element
+takes at least one byte on the wire.
+.Va .v.rseq.length
+is therefore bounded by the message size and safe to size an allocation
+from.
 Expand it with:
 .Bl -tag -width "umdr_rseq"
 .It Fn umdr_rseq h dst maxlen
@@ -682,7 +693,7 @@ or
 .Dv MDR_FAIL
 on error.
 The repetition count is that return value divided by the template
-length.
+length, which always divides it exactly.
 .El
 .Pp
 Each populated
@@ -706,12 +717,21 @@ int32_t          n, r, cols = 2;
 n = umdr_rseq(&uv[i].v.rseq, rows, UMDRVECLEN(rows));
 if (n == MDR_FAIL)
 	/* handle decode error */;
+if (n > UMDRVECLEN(rows))
+	/* more rows than rows[] holds: reject, or allocate n entries */;
 for (r = 0; r < n / cols; r++) {
 	uint32_t    id   = rows[MDR_RSEQ_IDX(cols, r, 0)].v.u32;
 	const char *name = rows[MDR_RSEQ_IDX(cols, r, 1)].v.s.bytes;
 	printf("%u %s\en", id, name);
 }
 .Ed
+.Pp
+Since the return value counts every element present, not only those
+stored, it must be checked against
+.Fa maxlen
+before indexing
+.Fa dst
+with it.
 .Sh OPTIONAL HEADER FIELDS
 Some metadata is too situational to warrant a place in every message
 but too common to keep reinventing.
@@ -930,6 +950,19 @@ On failure
 .Dv MDR_FAIL
 is returned and nothing should be assumed about the state of the
 registry.
+.Va errno
+is set to
+.Er EINVAL
+for a spec file that does not parse or declares an invalid spec,
+.Er ENOMEM
+if memory ran out while parsing,
+.Er ENOENT
+if one of the built-in specs is missing once every file is loaded,
+.Er ELOOP
+for a directory cycle, or to the error reported while opening or
+walking
+.Fa paths
+or opening a spec file.
 Parse diagnostics, which carry the offending file and line, are passed to
 .Fa errfn ;
 if it is

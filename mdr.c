@@ -1595,7 +1595,7 @@ static ptrdiff_t
 mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 {
 	const struct mdr_spec_field *tp;
-	int                          i, types_start, r;
+	int                          i, types_start, r, cols;
 	union mdr_num_v              nv;
 	uint64_t                     start_offset;
 
@@ -1624,8 +1624,18 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 		return MDR_FAIL;
 	}
 
+	cols = i - m->spec_fld_idx;
 	types_start = m->spec_fld_idx;
 	m->spec_fld_idx = i + 1;
+
+	/*
+	 * An RSEQ's total element count should always be a multiple
+	 * of the template's width.
+	 */
+	if (cols == 0 || count % cols != 0) {
+		errno = EINVAL;
+		return MDR_FAIL;
+	}
 
 	/*
 	 * Space for the spec size and item count
@@ -1799,7 +1809,7 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 
 	if (count > 0 && tp->type != MDR_END_RSEQ) {
 		/*
-		 * We should always end of MDR_END_RSEQ otherwise the
+		 * We should always end on MDR_END_RSEQ otherwise the
 		 * sequence isn't complete.
 		 */
 		errno = EINVAL;
@@ -1819,7 +1829,7 @@ mdr_pack_rseq(struct mdr *m, uint32_t count, const struct pmdr_vec *src)
 static ptrdiff_t
 mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 {
-	int    i;
+	int    i, cols;
 	size_t sz;
 
 	if (m == NULL || h == NULL) {
@@ -1844,6 +1854,7 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 		return MDR_FAIL;
 	}
 
+	cols = i - m->spec_fld_idx;
 	h->fields = m->spec->fields + m->spec_fld_idx;
 	m->spec_fld_idx = i + 1;
 
@@ -1873,6 +1884,18 @@ mdr_unpack_rseq(struct mdr *m, struct umdr_rseq_h *h)
 	m->pos += sizeof(uint64_t);
 	if (m->buf_sz - mdr_tell(m) < sz) {
 		errno = EAGAIN;
+		return MDR_FAIL;
+	}
+
+	/*
+	 * An RSEQ's total element count should always be a multiple
+	 * of the template's width. Also, to avoid absurd allocations
+	 * on the caller side, we should reject any RSEQ whose element
+	 * count exceeds the recorded size since every element must use
+	 * at least one byte.
+	 */
+	if (cols == 0 || h->length % cols != 0 || h->length > sz) {
+		errno = EBADMSG;
 		return MDR_FAIL;
 	}
 
@@ -1949,8 +1972,14 @@ mdr_register_spec_internal(struct mdr_def *def)
 			if (def->fields[n].type == MDR_RSEQ) {
 				errno = EINVAL;
 				return NULL;
-			} else if (def->fields[n].type == MDR_END_RSEQ)
+			} else if (def->fields[n].type == MDR_END_RSEQ) {
 				in_repeat = 0;
+				if (def->fields[n - 1].type == MDR_RSEQ) {
+					/* Reject empty RSEQs */
+					errno = EINVAL;
+					return NULL;
+				}
+			}
 		}
 		if (def->fields[n].label[0] != '\0')
 			label_bytes += strlen(def->fields[n].label) + 1;
@@ -3573,6 +3602,7 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 	char        errmsg[128];
 	const char *spec_name;
 	int         len, r;
+	int         saved_errno = 0;
 
 	if (paths == NULL || paths[0] == NULL)
 		/*
@@ -3585,6 +3615,7 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 
 	f = fts_open(paths, FTS_LOGICAL|FTS_NOCHDIR|FTS_NOSTAT, &reg_tree_cmp);
 	if (f == NULL) {
+		saved_errno = errno;
 		snprintf(errmsg, sizeof(errmsg),
 		    "fts_open: %s", strerror(errno));
 		goto fail;
@@ -3596,11 +3627,13 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 		case FTS_ERR:
 		case FTS_DNR:
 		case FTS_NS:
+			saved_errno = fe->fts_errno;
 			snprintf(errmsg, sizeof(errmsg), "%s: %s",
 			    fe->fts_path, strerror(fe->fts_errno));
 			st = MDR_FAIL;
 			break;
 		case FTS_DC:
+			saved_errno = ELOOP;
 			snprintf(errmsg, sizeof(errmsg),
 			    "%s: directory cycle", fe->fts_path);
 			st = MDR_FAIL;
@@ -3626,27 +3659,37 @@ mdr_load_specs(char *const *paths, void(*errfn)(const char *))
 		    MDR_SPEC_SUFFIX) != 0)
 			continue;
 		if ((r = mdr_reg_load_def(fe->fts_path, errfn)) != 0) {
-			if (r == -1)
+			/*
+			 * Only r == -1 (fopen) leaves a meaningful errno;
+			 * the lexer clears errno on every token, so parse
+			 * failures get one assigned here.
+			 */
+			if (r == -1) {
+				saved_errno = errno;
 				snprintf(errmsg, sizeof(errmsg),
 				    "mdr_reg_load_def: %s", strerror(errno));
-			else if (r == 2)
+			} else if (r == 2) {
+				saved_errno = ENOMEM;
 				strlcpy(errmsg, "mdr_reg_load_def: memory "
 				    "exhausted while parsing", sizeof(errmsg));
-			else
+			} else {
+				saved_errno = EINVAL;
 				strlcpy(errmsg, "mdr_reg_load_def: "
 				    "configuration not valid", sizeof(errmsg));
+			}
 			st = MDR_FAIL;
-			errno = 0;
 			break;
 		}
-		errno = 0;
 	}
 
 	/*
 	 * fts_read() itself failed; errors reported through an FTSENT are
-	 * already handled above and leave errmsg set.
+	 * already handled above and leave errmsg set. fts_read() sets errno
+	 * to 0 when the walk completes, so a stale errno from a successful
+	 * mdr_reg_load_def() can't trip this.
 	 */
 	if (st == 0 && errno != 0) {
+		saved_errno = errno;
 		snprintf(errmsg, sizeof(errmsg),
 		    "fts_read: %s", strerror(errno));
 		st = MDR_FAIL;
@@ -3742,11 +3785,17 @@ notfound:
 		errfn(errmsg);
 	} else
 		warnx("spec %s not found", spec_name);
+	errno = ENOENT;
 	return MDR_FAIL;
 fail:
+	/*
+	 * Cleanup and errfn may clobber errno; report the one saved where
+	 * the failure happened.
+	 */
 	if (errfn != NULL) {
 		errfn(errmsg);
 	} else
 		warnx("%s", errmsg);
+	errno = saved_errno;
 	return MDR_FAIL;
 }

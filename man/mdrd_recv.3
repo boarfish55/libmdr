@@ -19,8 +19,7 @@
 .Nm mdrd_backend_flush ,
 .Nm mdrd_backend_pending ,
 .Nm mdrd_backend_abort ,
-.Nm mdrd_besession_set_data ,
-.Nm mdrd_purge_all_sessions
+.Nm mdrd_besession_set_data
 .Nd backend-side API for an mdrd-spawned service
 .Sh SYNOPSIS
 .In mdr/mdrd.h
@@ -68,12 +67,6 @@
 .Fa "void *data"
 .Fa "void (*free_data)(void *)"
 .Fc
-.Ft int
-.Fo mdrd_purge_all_sessions
-.Fa "struct mdrd_backend *mdrb"
-.Fa "void (*cb)(struct mdrd_besession *, void *)"
-.Fa "void *cbargs"
-.Fc
 .Sh DESCRIPTION
 These functions implement the backend half of the mdrd request/response
 protocol.
@@ -98,8 +91,8 @@ connects.
 Sessions persist across messages from the same client and are freed
 when mdrd reports the client has gone, when the backend replies with
 .Dv MDRD_BEOUT_FCLOSE ,
-or when the backend frees them with
-.Fn mdrd_purge_all_sessions .
+or when the backend shuts down with
+.Fn mdrd_backend_free .
 .Ss Concurrency
 Each mdrd prefork process spawns one backend, and every client served
 by that prefork shares it.
@@ -197,10 +190,23 @@ Same conventions as
 .El
 .Pp
 .Fn mdrd_backend_free
-frees every session as
-.Fn mdrd_purge_all_sessions
-does, then releases the buffers allocated by
+frees every session, passing each one to
+.Fa cb ,
+with
+.Fa cbargs ,
+right before freeing it;
+.Fa cb
+may be
+.Dv NULL .
+It then releases the buffers allocated by
 .Fn mdrd_backend_init .
+It is meant for shutdown: sessions whose clients are still connected are
+freed too, and since mdrd only sends a client's certificate with its
+first message, a backend that keeps running after
+.Fn mdrd_backend_free
+and
+.Fn mdrd_backend_init
+sees those clients again without a certificate.
 .Ss Receiving
 .Fn mdrd_recv
 first finishes sending any reply still buffered from the previous
@@ -372,25 +378,6 @@ with an optional destructor
 called when the session is freed.
 This is where backends keep per-client state, such as an authenticated
 identity or an operation in progress.
-.Pp
-.Fn mdrd_purge_all_sessions
-frees every session, passing each one to
-.Fa cb ,
-with
-.Fa cbargs ,
-right before freeing it;
-.Fa cb
-may be
-.Dv NULL .
-If
-.Fa mdrb\->session
-is freed, it is reset to
-.Dv NULL .
-Sessions whose clients are still connected are freed too.
-Since mdrd only sends a client's certificate with its first message,
-such a client's session is recreated without a certificate on its next
-message.
-Backends relying on certificates should only purge at shutdown.
 .Sh RETURN VALUES
 .Fn mdrd_recv
 returns:
@@ -413,11 +400,7 @@ set.
 returns the number of bytes described above.
 .Pp
 .Fn mdrd_backend_free
-and
-.Fn mdrd_purge_all_sessions
-return the number of sessions freed;
-.Fn mdrd_backend_free
-returns
+returns the number of sessions freed, or
 .Dv MDR_FAIL
 if
 .Fa mdrb
