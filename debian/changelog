@@ -1,3 +1,58 @@
+libmdr (1.0.0-1) unstable; urgency=medium
+
+  * Specs now come from an external registry (/etc/mdr.spec,
+    /etc/mdr.spec.d, or mdrd's new spec_paths) instead of being compiled
+    in. mdr_load_specs() loads them, including the builtins, and specs
+    can be looked up by DCV or label. The mdr_register*/mdr_registry*
+    calls and MDR_LAST are gone
+  * Wire changes: tail bytes (MDR_FTAILBYTES) removed and feature bits
+    renumbered (STREAMID 0x1, ACCTID 0x2, TRACEID 0x4); mdrd.bein now
+    carries peer_cert before msg
+  * Backend API rework: the mdrd_recvhdl was replaced with struct
+    mdrd_backend. It features a non-blocking mdrd_recv(),
+    caller-managed polling, a single-slot output buffer and in-place
+    replies. Session purge calls are removed since mdrd_backend now
+    manages them and frees them when mdrd_backend_free() is called.
+  * Config: max_payload_size is split into max_client_msg_size and
+    max_backend_msg_size, and max_queued_bytes into max_recv_queue_size
+    and max_send_queue_size; sizes reach backends through MDRD_MAX_* env
+    vars. New socket_nodelay option (default on)
+  * Step-by-step packing API: pmdr_pack_begin/some/finish, typed
+    pmdr_pack_*(), reserved-length blobs and nested messages
+    (pmdr_pack_rsvb_*, pmdr_pack_mdr_*, pmdr_pack_mdr_reserve()), so
+    messages can be relayed without an extra copy
+  * RSEQ hardening: umdr_unpack() rejects element counts that aren't a
+    multiple of the template width or exceed the sequence's size,
+    pmdr_pack() checks counts before writing, and empty templates are
+    refused at load
+  * mdrc decodes messages field by field using the registry, accepts
+    negative values and validates its arguments more strictly
+  * mdrd unveils the spec files for its backends, rate-limits backend
+    restarts and exits loudly when they keep failing, requires TLS 1.2
+    or newer, and logs bad domains once per session
+  * tlsev event loop rework: per-fd read/write filters and callbacks
+    (tlsev_fd_set() replaces tlsev_add_fd_cb()), and closed clients are
+    freed at the end of the poll iteration, fixing a use-after-free
+  * Clean TLS shutdown in both directions (close_notify, SHUT_WR, wait
+    for EOF); no SSL_shutdown() mid-handshake, and the OpenSSL error
+    queue is cleared so stale errors don't leak between clients
+  * Fix mdrd dispatching a partial message's uninitialized bytes to a
+    backend, and the slow PUT: the backend pipe is polled for writes
+    only while output is pending
+  * Counters: new dispatch wait counters, and the parent now sums
+    holds/unholds/backoffs/resumes, max_clients_reached and
+    session_timeouts correctly. Counters are cumulative
+  * fileserve reads chunks straight into the reply with round-robin
+    fairness; the echo and fileserve backends no longer die on a bad
+    cert or oversized messages
+  * Fuzzing for umdr_unpack() and umdr_print(), with fixes for undefined
+    behavior, alignment, 32-bit casts, an overflow, field order in
+    mdrd_unpack_bein, and several pmdr_pack_* checks
+  * mdr_load_specs() sets a meaningful errno on failure; tests and man
+    pages updated throughout, including a fixed umdr_rseq() example
+
+ -- Pascal Lalonde <plalonde@overnet.ca>  Tue, 29 Dec 2026 11:53:34 -0500
+
 libmdr (0.11.1-1) unstable; urgency=medium
 
   * Make module_dbg_map weak so applications can override with their own debug module definitions
