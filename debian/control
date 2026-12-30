@@ -12,7 +12,7 @@ Package: mdrd
 Section: misc
 Architecture: any
 Depends:
- libmdr0 (= ${binary:Version}),
+ libmdr1 (= ${binary:Version}),
  ${shlibs:Depends},
  ${misc:Depends},
 Description: Minimal Data Representation daemon
@@ -35,7 +35,7 @@ Section: libdevel
 Architecture: any
 Multi-Arch: same
 Depends:
- libmdr0 (= ${binary:Version}),
+ libmdr1 (= ${binary:Version}),
  ${misc:Depends},
 Breaks: libmdr0 (<< 0.9.2~)
 Replaces: libmdr0 (<< 0.9.2~)
@@ -55,10 +55,28 @@ Description: Minimal Data Representation, a data serialization library
  simple config file handler (flatconf), a fork convenience utility that can
  spawn other processes with reduced privileges, and more.
 
-Package: libmdr0
+Package: libmdr-common
+Architecture: all
+Multi-Arch: foreign
+Depends:
+ ${misc:Depends},
+Description: Minimal Data Representation, spec registry
+ Minimal Data Representation (libmdr) ia a minimalistic serialization library
+ (plus a few extra tools, see below). It's C-friendly, has no definition
+ language and no code generation tool, using instead declarations with standard
+ C code in a style reminiscent of readv()/writev(). There are no optional
+ fields, instead opting to create new message definitions. It attempts to
+ minimize data copies when unpacking, as much as possible.
+ .
+ This package provides the spec registry, /etc/mdr.spec, which defines the
+ built-in messages libmdr needs at runtime, and the /etc/mdr.spec.d directory
+ where other packages install their own specs.
+
+Package: libmdr1
 Architecture: any
 Multi-Arch: same
 Depends:
+ libmdr-common (= ${source:Version}),
  ${shlibs:Depends},
  ${misc:Depends},
 Description: Minimal Data Representation, a data serialization library
